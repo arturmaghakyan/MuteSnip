@@ -58,6 +58,8 @@ MuteSnip is designed to work safely in both strict corporate NDA environments an
 - **v1.2 (Planned):** Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints — supporting **local/on-premise models** (Ollama, LM Studio, vLLM, corporate gateways) as well as **strictly opt-in cloud endpoints**. Cloud mode will always be **off by default** and never required for NDA-sensitive teams.
 - **v2.0 (Planned):** Cross-platform **macOS** support with native on-device OCR and distribution via Homebrew.
 
+See the full [Roadmap](docs/ROADMAP.md) for upcoming features and ideas.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -138,6 +140,7 @@ Open `%AppData%\MuteSnip\settings.json` directly from the system tray (**Edit se
 ├── MuteSnip.sln
 ├── docs/
 │   ├── ARCHITECTURE.md         # Architecture overview: pipeline, modules, design principles
+│   ├── ROADMAP.md              # Public roadmap: shipped, near-term, and planned features
 │   ├── assets/                 # README icon & demo screenshots
 │   └── pii-test-sandbox.html   # Local synthetic page for testing Auto-Blur across jurisdictions
 ├── scripts/
