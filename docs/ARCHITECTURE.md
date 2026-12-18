@@ -17,6 +17,12 @@
 
 ## 2. Pipeline
 
+`Program.cs` routes by command-line arguments:
+
+- **No arguments** → WPF tray app (`App`) guarded by a single-instance `Mutex`.
+- **`capture` / `redact`** → `CliRunner`, which runs the shared `Automation/HeadlessCapturePipeline` (bypassing the tray singleton mutex).
+- **`mcp`** → `McpStdioServer`, a local `stdio` MCP server exposing privacy-safe capture/redact/context/monitor tools.
+
 ```text
 [Global Hotkey: PrintScreen / Ctrl+Shift+S]
         │
@@ -45,14 +51,18 @@
 
 ## 3. Module Layout (`src/MuteSnip`)
 
+- `Program.cs` — entry point; routes by args: no args → WPF tray app (`App` + single-instance `Mutex`), `capture`/`redact` → `CliRunner`, `mcp` → `McpStdioServer`.
 - `Annotations/` — non-destructive annotation models (shapes, text, numbered steps, manual blur, mosaic & solid redaction layers) and the GDI+ renderer that composites them at export time.
 - `Assets/` — application resources, including the multi-resolution icon (`app.ico`).
+- `Automation/` — shared `HeadlessCapturePipeline` used by both the CLI and MCP server for offline capture and redaction.
 - `Capture/` — multi-monitor / `PerMonitorV2` screen capture, virtual-screen geometry, and mouse cursor compositing.
+- `Cli/` — CLI argument parsing (`CliParser`) and `CliRunner` for headless `capture` / `redact`.
 - `Configuration/` — `AppSettings` persisted as JSON in `%AppData%\MuteSnip\settings.json` with and normalization of values (file mask, hotkey, annotation size).
 - `Context/` — QA environment context collection: OS version/build, active app name & version, window title, resolution/DPI, and browser URL via Windows UI Automation, plus the Markdown formatter for bug-report snippets.
 - `Export/` — clipboard copy, PNG export, filename mask expansion (`MuteSnip_{yyyy-MM-dd_HH-mm-ss}.png`), and `ContextFooterRenderer` for the optional QA footer bar appended below the image.
+- `Mcp/` — local `stdio` `McpStdioServer` exposing `capture_screen`, `redact_image`, `get_qa_context`, and `list_monitors` with fail-closed redaction.
 - `Overlay/` — fullscreen WPF capture overlay: region selection, 8-point resize handles, floating draggable toolbar, keyboard shortcuts, PII highlight rendering, and live footer preview.
-- `Privacy/` — `WindowsOcrService` (local `Windows.Media.Ocr` wrapper with upscaling and dark-region contrast inversion), `PiiDetector` (personal/financial data, developer secrets, 2D form & card tables), and `UrlSanitizer`.
+- `Privacy/` — `WindowsOcrService` (local `Windows.Media.Ocr` wrapper with upscaling and dark-region contrast inversion), `PiiDetector` (personal/financial data, developer secrets, 2D form & card tables), `CustomPiiRules` (user-defined regex/field rules with allowlist & ignore labels), and `UrlSanitizer`.
 - `SystemIntegration/` — WinForms system tray icon and menu, global hotkey registration (`RegisterHotKey`), and Windows startup registry management.
 
 ---
@@ -65,7 +75,7 @@
 
 ## 5. Roadmap
 
-### v1.0 (Current)
+### v1.0 (Shipped)
 - [x] System tray, global hotkeys (`PrintScreen`, `Ctrl+Shift+S`), Windows startup toggle.
 - [x] Multi-monitor / Per-Monitor DPI capture with cursor and delayed capture.
 - [x] Fullscreen overlay with region selection, 8-point resize handles, and floating toolbar.
@@ -74,9 +84,10 @@
 - [x] QA environment context (OS, app, DPI, browser URL) as live footer and Markdown snippet, with URL sanitization.
 - [x] Local `settings.json` configuration with reload without restart.
 
-### v1.1 (Planned)
-- [ ] Headless CLI (`MuteSnip.exe capture --out ...`).
-- [ ] Built-in local, privacy-safe MCP server (`stdio`) exposing already-redacted captures to AI coding agents.
+### v1.1 (Current)
+- [x] Custom company PII rules in `settings.json` (`CustomPiiRules`: regex patterns, field labels, allowlist & ignore labels).
+- [x] Headless CLI (`MuteSnip.exe capture --out ...` and `MuteSnip.exe redact ...`).
+- [x] Built-in local, privacy-safe MCP server (`stdio`) exposing already-redacted captures to AI coding agents.
 
 ### v1.2 (Planned)
 - [ ] Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints (local/on-premise models first; cloud strictly opt-in and off by default).

@@ -424,6 +424,67 @@ public class PiiDetectorTests
     }
 
     [Fact]
+    public void Detect_WhenOcrOnlyReadsGithubOrTelegramLabel_FailsClosedAndMasksLineTail()
+    {
+        var lines = new[]
+        {
+            new OcrLineBox("GITHUB", [new OcrWordBox("GITHUB", new Rectangle(202, 1171, 52, 12))]),
+            new OcrLineBox("TELEGRAM", [new OcrWordBox("TELEGRAM", new Rectangle(203, 1197, 68, 10))])
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1920, 2250));
+
+        var github = Assert.Single(matches, m => m.Category == "API Key");
+        Assert.True(github.Bounds.Left <= 202);
+        Assert.True(github.Bounds.Right >= 600, $"GitHub token tail was not covered: {github.Bounds}");
+
+        var telegram = Assert.Single(matches, m => m.Category == "Token");
+        Assert.True(telegram.Bounds.Left <= 203);
+        Assert.True(telegram.Bounds.Right >= 690, $"Telegram token tail was not covered: {telegram.Bounds}");
+    }
+
+    [Fact]
+    public void Detect_WhenOcrGarblesMacValue_FailsClosedWithoutMaskingChromeVersion()
+    {
+        var macLine = new OcrLineBox(
+            "X-C1ient-Mac: ØØ: IA: 5E I Handle: @qa_lead_user",
+            [
+                new OcrWordBox("X-C1ient-Mac:", new Rectangle(202, 1245, 110, 13)),
+                new OcrWordBox("ØØ:", new Rectangle(322, 1246, 24, 12)),
+                new OcrWordBox("IA:", new Rectangle(348, 1246, 24, 12)),
+                new OcrWordBox("5E", new Rectangle(452, 1246, 16, 12)),
+                new OcrWordBox("I", new Rectangle(497, 1243, 3, 18)),
+                new OcrWordBox("Handle:", new Rectangle(528, 1245, 58, 13)),
+                new OcrWordBox("@qa_lead_user", new Rectangle(596, 1245, 113, 16))
+            ]);
+        var chromeLine = new OcrLineBox(
+            "App: Chrome 131.0.6778.86 (should NOT blur version)",
+            [
+                new OcrWordBox("App:", new Rectangle(768, 1246, 33, 15)),
+                new OcrWordBox("Chrome", new Rectangle(812, 1245, 52, 13)),
+                new OcrWordBox("131.0.6778.86", new Rectangle(872, 1246, 112, 12)),
+                new OcrWordBox("(should", new Rectangle(993, 1244, 59, 17)),
+                new OcrWordBox("NOT", new Rectangle(1061, 1246, 26, 12)),
+                new OcrWordBox("blur", new Rectangle(1096, 1245, 34, 13)),
+                new OcrWordBox("version)", new Rectangle(1138, 1244, 68, 17))
+            ]);
+
+        var matches = PiiDetector.Detect([macLine, chromeLine], new Size(1920, 2250));
+
+        var mac = Assert.Single(matches, m => m.Category == "MAC");
+        Assert.True(mac.Bounds.Left <= 322, $"MAC value start was not covered: {mac.Bounds}");
+        Assert.True(mac.Bounds.Right >= 466, $"MAC value tail was not covered: {mac.Bounds}");
+        Assert.True(mac.Bounds.Right < 497, $"MAC redaction crossed into the next field: {mac.Bounds}");
+
+        var chromeVersion = new Rectangle(812, 1244, 173, 17);
+        Assert.DoesNotContain(matches, m =>
+        {
+            var overlap = Rectangle.Intersect(m.Bounds, chromeVersion);
+            return overlap.Width > 0 && overlap.Height > 0;
+        });
+    }
+
+    [Fact]
     public void Detect_FindsCyrillicHomoglyphSecretKeyAndClippedConnectionString()
     {
         var lines = new[]
@@ -608,5 +669,30 @@ public class PiiDetectorTests
         var match = Assert.Single(matches);
         Assert.Equal("API Key", match.Category);
         Assert.Equal(key, match.Sample);
+    }
+
+    [Fact]
+    public void Detect_SuppressesFalsePositiveHandle_WhenEnglishOcrMisreadsCyrillicF()
+    {
+        var box = new Rectangle(24, 48, 108, 18);
+        var ruLine = new OcrLineBox("Финансовый отдел", [new OcrWordBox("Финансовый", box), new OcrWordBox("отдел", new Rectangle(138, 48, 36, 18))]);
+        var enLine = new OcrLineBox("@HHaHCOBblM oTAen", [new OcrWordBox("@HHaHCOBblM", box), new OcrWordBox("oTAen", new Rectangle(138, 48, 36, 18))]);
+
+        var matches = PiiDetector.Detect([ruLine, enLine], new Size(400, 120));
+
+        Assert.Empty(matches);
+    }
+
+    [Fact]
+    public void Detect_PreservesRealHandle_WhenBothOcrPassesReadAtSign()
+    {
+        var box = new Rectangle(24, 48, 96, 18);
+        var ruLine = new OcrLineBox("@alex_dev", [new OcrWordBox("@alex_dev", box)]);
+        var enLine = new OcrLineBox("@alex_dev", [new OcrWordBox("@alex_dev", box)]);
+
+        var matches = PiiDetector.Detect([ruLine, enLine], new Size(400, 120));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("Handle", match.Category);
     }
 }

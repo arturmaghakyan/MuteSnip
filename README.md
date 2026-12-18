@@ -47,14 +47,17 @@ Built for QA engineers, developers, and product teams who need fast annotated sc
   - **Live footer bar (`F`)** appended cleanly below the screenshot.
   - **Markdown snippet (`M`)** copied straight to the clipboard for Jira, GitHub, Linear, or TestRail.
 - **Configurable local workflow** — copy to clipboard (`Ctrl+C` / `Enter`), save to PNG (`Ctrl+S`) using `MuteSnip_{yyyy-MM-dd_HH-mm-ss}.png`, customize save folder and global hotkeys in `%AppData%\MuteSnip\settings.json`, apply changes via tray **Reload settings** without restarting, and toggle **Start with Windows** directly from the tray.
-- **Offline by default & zero telemetry** — v1.0 runs 100% locally with no accounts, no analytics, and no network code.
+- **Custom company PII rules** — define your own `RegexPatterns` (with optional named capture groups, executed with ReDoS-safe `NonBacktracking` matching), `FieldLabels` (including table-column labels), and suppress false positives with `AllowlistPatterns` and `IgnoreLabels` in `settings.json`.
+- **Headless CLI** — `MuteSnip.exe capture ...` and `MuteSnip.exe redact ...` run offline without launching the tray UI, bypassing the tray singleton mutex for scripts, CI, and automation.
+- **Privacy-Safe MCP server** — `MuteSnip.exe mcp` exposes a local `stdio` MCP server (`capture_screen`, `redact_image`, `get_qa_context`, `list_monitors`) to AI coding agents with fail-closed PII redaction.
+- **Offline by default & zero telemetry** — v1.1 runs 100% locally with no accounts, no analytics, and no network code.
 
 ## Privacy & Roadmap
 
 MuteSnip is designed to work safely in both strict corporate NDA environments and personal/indie workflows:
 
-- **v1.0 (Current):** 100% offline, zero third-party NuGet dependencies, zero network calls. Safe for strict NDA and air-gapped environments.
-- **v1.1 (Planned):** Headless CLI (`MuteSnip.exe capture --out ...`) and built-in local **Privacy-Safe MCP** server (`stdio`) so AI coding agents can capture already-redacted screenshots without leaking secrets into context.
+- **v1.1 (Current):** 100% offline, zero third-party NuGet dependencies, zero network calls. Adds **Custom company PII rules**, **Headless CLI** (`MuteSnip.exe capture ...` / `redact ...`), and a built-in local **Privacy-Safe MCP** server (`stdio`) so AI coding agents can capture already-redacted screenshots without leaking secrets into context. Safe for strict NDA and air-gapped environments.
+- **v1.0:** Initial offline release — multi-monitor capture, inline annotations, on-device PII Auto-Blur, and QA context footer/Markdown snippet.
 - **v1.2 (Planned):** Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints — supporting **local/on-premise models** (Ollama, LM Studio, vLLM, corporate gateways) as well as **strictly opt-in cloud endpoints**. Cloud mode will always be **off by default** and never required for NDA-sensitive teams.
 - **v2.0 (Planned):** Cross-platform **macOS** support with native on-device OCR and distribution via Homebrew.
 
@@ -66,14 +69,17 @@ See the full [Roadmap](docs/ROADMAP.md) for upcoming features and ideas.
 |---|---|
 | `PrintScreen` / `Ctrl+Shift+S` | Start region capture (customizable in `settings.json`) |
 | `Enter` (before selection) | Select full screen |
+| `Hover + Drag` | Move any existing annotation directly by its edge/body without switching tools (undoable with `Ctrl+Z`) |
 | `1` / `R` | Rectangle tool |
-| `2` / `A` | Arrow tool |
+| `7` / `O` | Oval / Ellipse tool (hold `Shift` for a circle) |
+| `8` / `I` | Straight line tool without arrowhead (hold `Shift` to snap 45°) |
+| `2` / `A` | Arrow tool (hold `Shift` to snap 45°) |
 | `3` / `N` | Numbered step badge (`1-2-3`) |
 | `4` / `B` | Manual blur/redaction region (click existing box to toggle) |
 | `5` / `L` | Translucent highlighter |
-| `6` / `T` | Inline text label (`Enter` to apply, `Esc` to cancel) |
+| `6` / `T` | Inline multiline text (`Shift+Enter` new line, `Enter` to apply, `Esc` to cancel) |
+| `Hold Ctrl` | Temporarily hide floating toolbar to inspect underneath |
 | `S` | Cycle annotation size (`S / M / L`) |
-| `Shift` (while drawing an arrow) | Snap arrow to 45° / horizontal / vertical |
 | `Mouse wheel` | Adjust annotation size (`S / M / L`) |
 | `P` | Run Auto-Blur / re-scan after resize / toggle detected PII layers |
 | `X` | Switch redaction style (`Mosaic` / `Solid`) |
@@ -125,14 +131,79 @@ Open `%AppData%\MuteSnip\settings.json` directly from the system tray (**Edit se
 {
   "OutputDirectory": "C:\\Users\\<you>\\Pictures\\MuteSnip",
   "FileNameMask": "MuteSnip_{yyyy-MM-dd_HH-mm-ss}",
+  "ExportFormat": "png",
+  "JpegQuality": 90,
+  "AutoBlurOnSelect": false,
   "IncludeContextFooter": false,
   "SanitizeContextUrl": true,
   "UseSolidRedaction": false,
   "AnnotationSize": "M",
   "EnablePrintScreen": true,
-  "CaptureHotkey": "Ctrl+Shift+S"
+  "CaptureHotkey": "Ctrl+Shift+S",
+  "CustomPiiRules": {
+    "RegexPatterns": [
+      { "Name": "Employee ID", "Pattern": "EMP-\\d{6}", "Category": "Custom PII", "IgnoreCase": true }
+    ],
+    "FieldLabels": [
+      { "Label": "Employee ID", "Category": "Custom PII", "IsTableColumn": false }
+    ],
+    "AllowlistPatterns": ["EXAMPLE-\\d+"],
+    "IgnoreLabels": ["Order Number"]
+  },
+  "Mcp": {
+    "DefaultAutoBlur": true,
+    "AllowUnredacted": false,
+    "DefaultRedactionStyle": "solid"
+  }
 }
 ```
+
+## Headless CLI
+
+Run capture and redaction offline without the tray UI (useful for scripts, CI, and automation). The CLI bypasses the tray singleton mutex, so it can run alongside the tray app:
+
+```powershell
+# Capture the screen to a PNG with on-device PII Auto-Blur (solid) and JSON result
+MuteSnip.exe capture --out C:\shots\bug.png --auto-blur --solid --json
+
+# Redact PII in an existing image offline
+MuteSnip.exe redact --in C:\shots\raw.png --out C:\shots\safe.png --solid --json
+
+# Capture a specific background window without stealing focus (matched by title or process)
+MuteSnip.exe capture --window-title "Sandbox" --out C:\shots\sandbox.png --auto-blur --json
+MuteSnip.exe capture --window-process chrome --out C:\shots\chrome.png --auto-blur --json
+```
+
+Run `MuteSnip.exe --help` for the full list of capture/redact options (`--monitor`, `--window active`, `--window-title`, `--window-process`, `--region`, `--delay`, `--no-cursor`, `--footer`, `--mosaic`, etc.).
+
+## Privacy-Safe MCP Server (`stdio`)
+
+`MuteSnip.exe mcp` starts a local, privacy-safe [Model Context Protocol](https://modelcontextprotocol.io/) server over `stdio` so AI coding agents can capture already-redacted screenshots and QA context without leaking secrets:
+
+```json
+{
+  "mcpServers": {
+    "mutesnip": {
+      "command": "C:\\path\\to\\MuteSnip.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+| Tool | Purpose |
+|---|---|
+| `capture_screen` | Capture a monitor / window / region as a PNG with on-device PII Auto-Blur. Set `target: "window"` with `window_title`, `window_process`, or `window_handle` (from `list_windows`) to capture a specific window in the background via `PrintWindow` without stealing focus. |
+| `redact_image` | Redact PII in an existing image file offline. |
+| `get_qa_context` | Return OS version, active app, DPI, and sanitized browser URL. |
+| `list_monitors` | Enumerate connected monitors with dimensions and DPI. |
+| `list_windows` | Enumerate visible top-level windows (handle, title, process name, bounds) for background capture via `capture_screen`, without bringing them to the foreground. |
+
+Redaction policy is read from the `"Mcp"` section of `settings.json` and reloaded on every call without restarting the server:
+
+- `DefaultAutoBlur: true` — Auto-Blur is on by default.
+- `AllowUnredacted: false` (default **fail-closed**) — unredacted captures are refused unless explicitly opted in.
+- `DefaultRedactionStyle: "solid"` — irreversible solid fill by default (override to `"mosaic"` if preferred).
 
 ## Project Structure
 
@@ -147,14 +218,18 @@ Open `%AppData%\MuteSnip\settings.json` directly from the system tray (**Edit se
 │   └── Create-Shortcut.ps1     # Creates Desktop / Start Menu shortcuts for the Release executable
 ├── src/
 │   └── MuteSnip/
+│       ├── Program.cs          # Entry point: routes GUI (no args), CLI (capture/redact), or MCP (stdio)
 │       ├── Annotations/        # Non-destructive annotation models & GDI+ renderer
 │       ├── Assets/             # Multi-resolution application icon (app.ico)
+│       ├── Automation/         # Shared headless capture/redact pipeline used by CLI & MCP
 │       ├── Capture/            # Multi-monitor / PerMonitorV2 screen + cursor capture
+│       ├── Cli/                # Argument parsing and headless CLI runner
 │       ├── Configuration/      # Persistent user settings (%AppData%\MuteSnip\settings.json)
 │       ├── Context/            # OS, active app, DPI, and browser URL collection + Markdown formatter
 │       ├── Export/             # Clipboard, PNG export, filename masks, and footer renderer
+│       ├── Mcp/                # Local Privacy-Safe MCP server over stdio
 │       ├── Overlay/            # Fullscreen capture overlay, resize handles & floating toolbar
-│       ├── Privacy/            # Local Windows.Media.Ocr wrapper and PII/secret detector
+│       ├── Privacy/            # Local Windows.Media.Ocr wrapper, PII/secret detector & custom PII rules
 │       └── SystemIntegration/  # System tray icon, menu, and global hotkeys
 └── tests/
     └── MuteSnip.Tests/         # xUnit tests for PII detection, annotations, settings, context, and export

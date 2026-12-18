@@ -2,23 +2,21 @@
 
 Coarse-grained direction for MuteSnip — no fixed ETAs, only general themes and ideas. Core principle: **100% offline by default**, zero telemetry, and no built-in network auto-updater.
 
-## Shipped (v1.0.x)
+## Shipped (v1.0.x – v1.1.0)
 
 - Offline, multi-monitor / Per-Monitor DPI screen capture with cursor support (v1.0.0–v1.0.2).
-- Inline annotations (rectangles, arrows, numbered steps, highlighter, text labels), Shift arrow snapping, and mouse-wheel size cycling.
-- On-device `Windows.Media.Ocr` Auto-Blur with Mosaic ↔ Solid redaction (`X`), preserving non-PII values.
+- Inline annotations (rectangles, ellipses, straight lines, arrows with Shift snapping, numbered steps, highlighter, multiline text, hover-to-move, mouse-wheel size cycling, temporary toolbar hide on `Ctrl`).
+- On-device `Windows.Media.Ocr` Auto-Blur with Mosaic ↔ Solid redaction (`X`), optional `AutoBlurOnSelect`, and custom company PII rules in `settings.json` (ReDoS-safe regex patterns, field labels, allowlist, ignore labels).
+- Open existing image / paste from clipboard into the editor, plus PNG and JPEG (`JpegQuality`) export.
 - QA environment footer (`F`) and Markdown snippet (`M`) with URL secret sanitization.
+- Headless CLI (`MuteSnip.exe capture` and `redact`) bypassing the tray singleton mutex.
+- Built-in local Privacy-Safe MCP server (`stdio`) with background `PrintWindow` capture and fail-closed redaction policy (`v1.1.0`).
 
-## Near-Term Quick Wins
+## Near-Term (v1.1.x)
 
-- Custom company PII rules in `settings.json` (user-defined regex patterns and field labels).
+- Compact floating editor toolbar redesign (Windows 11 Snipping Tool-style dropdowns + thickness slider) and fixed top toolbar for opened/pasted images.
+- Compact Settings UI over `settings.json` + dark-themed tray menu.
 - Windows package manager distribution (`winget` / `scoop`) without adding network code to `MuteSnip.exe`.
-- Additional annotation polish: oval/ellipse tool and temporary toolbar hide on `Ctrl`.
-
-## v1.1 — Automation & Privacy-Safe AI Workflows
-
-- Headless CLI (`MuteSnip.exe capture --out ... --auto-blur`).
-- Built-in local Privacy-Safe MCP server (`stdio`) so AI coding agents can capture already-redacted screenshots without leaking secrets into context.
 
 ## v1.2 — Optional AI-Assisted NDA Redaction
 

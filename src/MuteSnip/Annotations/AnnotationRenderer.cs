@@ -66,6 +66,12 @@ public static class AnnotationRenderer
                     case RectangleAnnotation rect:
                         DrawRectangle(g, rect);
                         break;
+                    case EllipseAnnotation ellipse:
+                        DrawEllipse(g, ellipse);
+                        break;
+                    case LineAnnotation line:
+                        DrawLine(g, line);
+                        break;
                     case ArrowAnnotation arrow:
                         DrawArrow(g, arrow);
                         break;
@@ -241,6 +247,37 @@ public static class AnnotationRenderer
         g.FillRectangle(brush, highlight.Bounds);
     }
 
+    private static void DrawEllipse(Graphics g, EllipseAnnotation ellipse)
+    {
+        if (ellipse.Bounds.Width <= 0 || ellipse.Bounds.Height <= 0)
+        {
+            return;
+        }
+
+        using var pen = new Pen(ellipse.Color, ellipse.Thickness)
+        {
+            LineJoin = LineJoin.Round
+        };
+        g.DrawEllipse(pen, ellipse.Bounds);
+    }
+
+    private static void DrawLine(Graphics g, LineAnnotation line)
+    {
+        float dx = line.End.X - line.Start.X;
+        float dy = line.End.Y - line.Start.Y;
+        if (MathF.Sqrt(dx * dx + dy * dy) < 2f)
+        {
+            return;
+        }
+
+        using var pen = new Pen(line.Color, line.Thickness)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+        g.DrawLine(pen, line.Start, line.End);
+    }
+
     private static void DrawText(Graphics g, TextAnnotation annotation)
     {
         if (string.IsNullOrWhiteSpace(annotation.Text))
@@ -249,18 +286,29 @@ public static class AnnotationRenderer
         }
 
         float fontSize = Math.Max(10f, annotation.FontSize);
+        float lineHeight = fontSize * 1.28f;
+        string[] lines = annotation.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+
         using var family = new FontFamily("Segoe UI");
         using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
         format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
 
         using var path = new GraphicsPath();
-        path.AddString(
-            annotation.Text,
-            family,
-            (int)FontStyle.Bold,
-            fontSize,
-            new PointF(annotation.Position.X, annotation.Position.Y),
-            format);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (string.IsNullOrEmpty(lines[i]))
+            {
+                continue;
+            }
+
+            path.AddString(
+                lines[i],
+                family,
+                (int)FontStyle.Bold,
+                fontSize,
+                new PointF(annotation.Position.X, annotation.Position.Y + i * lineHeight),
+                format);
+        }
 
         if (path.PointCount == 0)
         {

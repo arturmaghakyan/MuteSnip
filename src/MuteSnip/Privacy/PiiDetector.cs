@@ -165,7 +165,8 @@ public static partial class PiiDetector
     public static IReadOnlyList<PiiMatch> Detect(
         IReadOnlyList<OcrLineBox> lines,
         Size? imageBounds = null,
-        int padding = 4)
+        int padding = 4,
+        CompiledCustomPiiRules? customRules = null)
     {
         var matches = new List<PiiMatch>();
         var segments = ExtractSegments(lines);
@@ -183,7 +184,7 @@ public static partial class PiiDetector
                 continue;
             }
 
-            var lineHits = FindLineHits(segmentText);
+            var lineHits = FindLineHits(segmentText, customRules);
             foreach (var hit in lineHits)
             {
                 var bounds = MapSpanToBounds(hit.Start, hit.Length, segment.Words, wordSpans);
@@ -192,14 +193,208 @@ public static partial class PiiDetector
                     continue;
                 }
 
-                AddMatchIfDistinct(matches, hit.Category, segmentText.Substring(hit.Start, hit.Length), bounds.Value, padding, imageBounds);
+                // English OCR frequently misreads Cyrillic 'Ф' as '@' (e.g. "Финансовый" -> "@HHaHCOBblM").
+                // Suppress false-positive Handle hits when another OCR pass read a Cyrillic word at the same box.
+                if (hit.Category.Equals("Handle", StringComparison.Ordinal)
+                    && OverlapsCyrillicWordWithoutAt(lines, bounds.Value))
+                {
+                    continue;
+                }
+
+                AddMatchIfDistinct(matches, hit.Category, segmentText.Substring(hit.Start, hit.Length), bounds.Value, padding, imageBounds, customRules);
             }
         }
 
         // 2D spatial detection for labeled form fields and sensitive table columns
-        DetectSpatialFormAndTableFields(segments, matches, padding, imageBounds);
+        DetectSpatialFormAndTableFields(segments, matches, padding, imageBounds, customRules);
+
+        // OCR sometimes returns only the start of a code-block label (for example
+        // "GITHUB", "TELEGRAM", or a garbled MAC value). Fail closed and cover the
+        // unread tail of those lines instead of leaving the secret visible.
+        DetectUnparsedSecretLabels(lines, matches, padding, imageBounds, customRules);
 
         return matches;
+    }
+
+    private static bool OverlapsCyrillicWordWithoutAt(IReadOnlyList<OcrLineBox> lines, Rectangle target)
+    {
+        int targetArea = Math.Max(1, target.Width * target.Height);
+
+        foreach (var line in lines)
+        {
+            foreach (var word in line.Words)
+            {
+                if (word.Text.Length < 3 || word.Text.Contains('@'))
+                {
+                    continue;
+                }
+
+                int cyrillicCount = 0;
+                int letterCount = 0;
+                foreach (char c in word.Text)
+                {
+                    if (!char.IsLetter(c))
+                    {
+                        continue;
+                    }
+
+                    letterCount++;
+                    if (c is >= '\u0400' and <= '\u04FF')
+                    {
+                        cyrillicCount++;
+                    }
+                }
+
+                if (cyrillicCount < 3 || cyrillicCount * 2 < letterCount)
+                {
+                    continue;
+                }
+
+                var inter = Rectangle.Intersect(target, word.Bounds);
+                if (inter.Width <= 0 || inter.Height <= 0)
+                {
+                    continue;
+                }
+
+                int wordArea = Math.Max(1, word.Bounds.Width * word.Bounds.Height);
+                double overlapRatio = (double)(inter.Width * inter.Height) / Math.Min(targetArea, wordArea);
+                if (overlapRatio >= 0.45)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void DetectUnparsedSecretLabels(
+        IReadOnlyList<OcrLineBox> lines,
+        List<PiiMatch> matches,
+        int padding,
+        Size? imageBounds,
+        CompiledCustomPiiRules? customRules = null)
+    {
+        foreach (var line in lines)
+        {
+            if (line.Words.Count == 0)
+            {
+                continue;
+            }
+
+            var words = line.Words.OrderBy(w => w.Bounds.Left).ThenBy(w => w.Bounds.Top).ToArray();
+            var label = words[0];
+            string labelText = label.Text.ToLowerInvariant();
+            string compactLabel = new(labelText.Where(char.IsLetterOrDigit).ToArray());
+
+            if (compactLabel.Replace('1', 'l') == "xclientmac")
+            {
+                DetectUnparsedMacValue(words, label, matches, padding, imageBounds, customRules);
+                continue;
+            }
+
+            // Restrict label-only fail-closed fallback to compact code/log font heights
+            // so large ALL-CAPS UI headings/buttons ("GITHUB", "TELEGRAM") are not over-redacted.
+            if (label.Bounds.Height > 24)
+            {
+                continue;
+            }
+
+            string rawText = string.Join(" ", words.Select(w => w.Text));
+            bool looksLikeCodeConstant = !rawText.Any(char.IsAsciiLetterLower);
+            if (!looksLikeCodeConstant)
+            {
+                continue;
+            }
+
+            string constant = new(rawText.ToUpperInvariant().Where(char.IsAsciiLetterOrDigit).ToArray());
+            string? category = null;
+            int maximumCharacters = 0;
+            if (constant.StartsWith("GITHUB", StringComparison.Ordinal) && constant.Length <= 18)
+            {
+                category = "API Key";
+                maximumCharacters = 112;
+            }
+            else if (constant.StartsWith("TELEGRAM", StringComparison.Ordinal) && constant.Length <= 18)
+            {
+                category = "Token";
+                maximumCharacters = 96;
+            }
+
+            if (category is null)
+            {
+                continue;
+            }
+
+            var lineBounds = words[0].Bounds;
+            foreach (var word in words.Skip(1))
+            {
+                lineBounds = Rectangle.Union(lineBounds, word.Bounds);
+            }
+
+            // If a normal detector already covered any part of this OCR line, do not add
+            // a broad label-only redaction on top of a precise token match.
+            if (matches.Any(m => Rectangle.Intersect(m.Bounds, lineBounds).Width > 0
+                                 && Rectangle.Intersect(m.Bounds, lineBounds).Height > 0))
+            {
+                continue;
+            }
+
+            int visibleCharacters = Math.Max(1, rawText.Count(c => !char.IsWhiteSpace(c)));
+            double characterWidth = Math.Max(6.0, (double)lineBounds.Width / visibleCharacters);
+            int estimatedWidth = Math.Max(lineBounds.Width, (int)Math.Ceiling(maximumCharacters * characterWidth));
+            var fallbackBounds = new Rectangle(lineBounds.X, lineBounds.Y, estimatedWidth, lineBounds.Height);
+            AddMatchIfDistinct(matches, category, $"{rawText} [OCR value unread]", fallbackBounds, padding, imageBounds, customRules);
+        }
+    }
+
+    private static void DetectUnparsedMacValue(
+        OcrWordBox[] words,
+        OcrWordBox label,
+        List<PiiMatch> matches,
+        int padding,
+        Size? imageBounds,
+        CompiledCustomPiiRules? customRules = null)
+    {
+        if (matches.Any(m => m.Category.Equals("MAC", StringComparison.OrdinalIgnoreCase)
+                             && m.Bounds.Top < label.Bounds.Bottom
+                             && m.Bounds.Bottom > label.Bounds.Top))
+        {
+            return;
+        }
+
+        var trailing = new List<OcrWordBox>();
+        foreach (var word in words.Skip(1))
+        {
+            string token = new(word.Text.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+            token = token.Replace('1', 'l');
+            if (word.Text.Contains('|')
+                || token is "i" or "l" or "app"
+                || token.StartsWith("handle", StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            trailing.Add(word);
+        }
+
+        double characterWidth = Math.Max(6.0, (double)label.Bounds.Width / Math.Max(1, label.Text.Length));
+        int left = trailing.Count > 0
+            ? trailing.Min(w => w.Bounds.Left)
+            : label.Bounds.Right + (int)Math.Round(characterWidth * 0.5);
+        int right = trailing.Count > 0 ? trailing.Max(w => w.Bounds.Right) : left;
+        right = Math.Max(right, left + (int)Math.Ceiling(17 * characterWidth));
+
+        int top = label.Bounds.Top;
+        int bottom = label.Bounds.Bottom;
+        foreach (var word in trailing)
+        {
+            top = Math.Min(top, word.Bounds.Top);
+            bottom = Math.Max(bottom, word.Bounds.Bottom);
+        }
+
+        var fallbackBounds = Rectangle.FromLTRB(left, top, right, bottom);
+        AddMatchIfDistinct(matches, "MAC", "MAC [OCR value unread]", fallbackBounds, padding, imageBounds, customRules);
     }
 
     public static bool PassesLuhnCheck(string candidate)
@@ -358,8 +553,14 @@ public static partial class PiiDetector
         string sample,
         Rectangle rawBounds,
         int padding,
-        Size? imageBounds)
+        Size? imageBounds,
+        CompiledCustomPiiRules? customRules = null)
     {
+        if (customRules is not null && customRules.IsAllowlisted(sample))
+        {
+            return;
+        }
+
         var padded = PadAndClamp(rawBounds, padding, imageBounds);
         if (padded.Width <= 0 || padded.Height <= 0)
         {
@@ -392,7 +593,7 @@ public static partial class PiiDetector
         return (sb.ToString(), spans);
     }
 
-    private static List<SpanHit> FindLineHits(string text)
+    private static List<SpanHit> FindLineHits(string text, CompiledCustomPiiRules? customRules = null)
     {
         var hits = new List<SpanHit>();
 
@@ -600,6 +801,45 @@ public static partial class PiiDetector
             hits.Add(new SpanHit("Name", m.Index, m.Length));
         }
 
+        // 26. Custom company regex rules from settings.json
+        if (customRules is not null && customRules.RegexRules.Count > 0)
+        {
+            string input = text.Length > CompiledCustomPiiRules.MaxInputLength
+                ? text[..CompiledCustomPiiRules.MaxInputLength]
+                : text;
+
+            foreach (var rule in customRules.RegexRules)
+            {
+                try
+                {
+                    foreach (Match m in rule.Regex.Matches(input))
+                    {
+                        if (!m.Success)
+                        {
+                            continue;
+                        }
+
+                        if (!string.IsNullOrEmpty(rule.GroupName))
+                        {
+                            var group = m.Groups[rule.GroupName];
+                            if (group.Success && group.Length > 0)
+                            {
+                                hits.Add(new SpanHit(rule.Category, group.Index, group.Length));
+                            }
+                        }
+                        else if (m.Length > 0)
+                        {
+                            hits.Add(new SpanHit(rule.Category, m.Index, m.Length));
+                        }
+                    }
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    // Skip timed-out custom rule on this line without disrupting built-in detection.
+                }
+            }
+        }
+
         return hits;
     }
 
@@ -665,7 +905,8 @@ public static partial class PiiDetector
         List<TextSegment> segments,
         List<PiiMatch> matches,
         int padding,
-        Size? imageBounds)
+        Size? imageBounds,
+        CompiledCustomPiiRules? customRules = null)
     {
         if (segments.Count == 0)
         {
@@ -673,20 +914,20 @@ public static partial class PiiDetector
         }
 
         // Merge narrow 2-line wrapped headers/labels (e.g. "Держатель\nкарты", "Expire\nDate", "Card\nNumber")
-        var spatialSegments = MergeTwoLineLabels(segments);
+        var spatialSegments = MergeTwoLineLabels(segments, customRules);
 
         var labelIndices = new Dictionary<int, (string NormalizedLabel, string Category)>();
         for (int i = 0; i < spatialSegments.Count; i++)
         {
             var seg = spatialSegments[i];
 
-            if (TryDetectInlineLabelValue(seg, out string inlineCategory, out string inlineSample, out Rectangle inlineBounds))
+            if (TryDetectInlineLabelValue(seg, customRules, out string inlineCategory, out string inlineSample, out Rectangle inlineBounds))
             {
-                AddMatchIfDistinct(matches, inlineCategory, inlineSample, inlineBounds, padding, imageBounds);
+                AddMatchIfDistinct(matches, inlineCategory, inlineSample, inlineBounds, padding, imageBounds, customRules);
                 continue;
             }
 
-            if (TryMatchSensitiveLabel(seg.Text, out string normalized, out string category))
+            if (TryMatchSensitiveLabel(seg.Text, customRules, out string normalized, out string category))
             {
                 labelIndices[i] = (normalized, category);
             }
@@ -694,7 +935,9 @@ public static partial class PiiDetector
 
         foreach (var (index, info) in labelIndices)
         {
-            bool isTableHeader = TableColumnLabels.Contains(info.NormalizedLabel) && HasSiblingHeaderOnSameRow(spatialSegments, index);
+            bool isTableHeader = (TableColumnLabels.Contains(info.NormalizedLabel)
+                                  || (customRules is not null && customRules.IsTableColumnLabel(info.NormalizedLabel)))
+                                 && HasSiblingHeaderOnSameRow(spatialSegments, index);
 
             if (isTableHeader)
             {
@@ -703,7 +946,7 @@ public static partial class PiiDetector
                 {
                     foreach (var cell in columnCells)
                     {
-                        AddMatchIfDistinct(matches, info.Category, cell.Text, cell.Bounds, padding, imageBounds);
+                        AddMatchIfDistinct(matches, info.Category, cell.Text, cell.Bounds, padding, imageBounds, customRules);
                     }
                 }
 
@@ -715,7 +958,7 @@ public static partial class PiiDetector
             var below = FindFormValueBelow(spatialSegments, index, labelIndices);
             if (below is not null)
             {
-                AddMatchIfDistinct(matches, info.Category, below.Text, below.Bounds, padding, imageBounds);
+                AddMatchIfDistinct(matches, info.Category, below.Text, below.Bounds, padding, imageBounds, customRules);
                 continue;
             }
 
@@ -730,12 +973,12 @@ public static partial class PiiDetector
             var right = FindFormValueToRight(spatialSegments, index, labelIndices);
             if (right is not null)
             {
-                AddMatchIfDistinct(matches, info.Category, right.Text, right.Bounds, padding, imageBounds);
+                AddMatchIfDistinct(matches, info.Category, right.Text, right.Bounds, padding, imageBounds, customRules);
             }
         }
     }
 
-    private static List<TextSegment> MergeTwoLineLabels(List<TextSegment> segments)
+    private static List<TextSegment> MergeTwoLineLabels(List<TextSegment> segments, CompiledCustomPiiRules? customRules = null)
     {
         var merged = new List<TextSegment>(segments.Count);
         var consumed = new HashSet<int>();
@@ -777,7 +1020,7 @@ public static partial class PiiDetector
                 }
 
                 // Do not swallow a second independent sensitive label
-                if (TryMatchSensitiveLabel(bottom.Text, out _, out _))
+                if (TryMatchSensitiveLabel(bottom.Text, customRules, out _, out _))
                 {
                     continue;
                 }
@@ -790,7 +1033,10 @@ public static partial class PiiDetector
 
                 // Only merge when the combined 2-line text is an exact known label (e.g. "Держатель" + "карты", "Expire" + "Date")
                 string combinedNormalized = NormalizeLabel($"{top.Text} {bottom.Text}");
-                if (SensitiveFieldLabels.ContainsKey(combinedNormalized) && gap < bestGap)
+                bool isKnownCombined = (SensitiveFieldLabels.ContainsKey(combinedNormalized)
+                                        || (customRules is not null && customRules.ContainsFieldLabel(combinedNormalized)))
+                                       && (customRules is null || !customRules.IsIgnoredLabel(combinedNormalized));
+                if (isKnownCombined && gap < bestGap)
                 {
                     bestGap = gap;
                     bestSecondIdx = j;
@@ -827,9 +1073,39 @@ public static partial class PiiDetector
         return merged;
     }
 
-    private static bool TryMatchSensitiveLabel(string rawText, out string normalizedLabel, out string category)
+    private static bool TryMatchSensitiveLabel(
+        string rawText,
+        CompiledCustomPiiRules? customRules,
+        out string normalizedLabel,
+        out string category)
     {
         normalizedLabel = NormalizeLabel(rawText);
+        string latinNormalized = NormalizeLatinHomoglyphs(normalizedLabel);
+
+        if (customRules is not null
+            && (customRules.IsIgnoredLabel(normalizedLabel) || customRules.IsIgnoredLabel(latinNormalized)))
+        {
+            category = string.Empty;
+            return false;
+        }
+
+        if (customRules is not null)
+        {
+            if (customRules.TryGetFieldLabelCategory(normalizedLabel, out string customCategory))
+            {
+                category = customCategory;
+                return true;
+            }
+
+            if (!string.Equals(latinNormalized, normalizedLabel, StringComparison.Ordinal)
+                && customRules.TryGetFieldLabelCategory(latinNormalized, out string latinCustomCategory))
+            {
+                normalizedLabel = latinNormalized;
+                category = latinCustomCategory;
+                return true;
+            }
+        }
+
         if (SensitiveFieldLabels.TryGetValue(normalizedLabel, out string? exactCategory))
         {
             category = exactCategory;
@@ -837,7 +1113,6 @@ public static partial class PiiDetector
         }
 
         // Handle mixed Cyrillic/Latin OCR homoglyphs on English labels (e.g., Russian OCR reading "РНопе Number")
-        string latinNormalized = NormalizeLatinHomoglyphs(normalizedLabel);
         if (!string.Equals(latinNormalized, normalizedLabel, StringComparison.Ordinal)
             && SensitiveFieldLabels.TryGetValue(latinNormalized, out string? latinExactCategory))
         {
@@ -914,6 +1189,7 @@ public static partial class PiiDetector
 
     private static bool TryDetectInlineLabelValue(
         TextSegment seg,
+        CompiledCustomPiiRules? customRules,
         out string category,
         out string sample,
         out Rectangle valueBounds)
@@ -928,7 +1204,7 @@ public static partial class PiiDetector
             return false;
         }
 
-        if (!TryMatchSensitiveLabel(seg.Text[..colonIndex], out _, out string mappedCategory))
+        if (!TryMatchSensitiveLabel(seg.Text[..colonIndex], customRules, out _, out string mappedCategory))
         {
             return false;
         }
@@ -1295,7 +1571,7 @@ public static partial class PiiDetector
         return intersectionArea / minArea >= 0.4;
     }
 
-    private static string NormalizeLabel(string raw)
+    internal static string NormalizeLabel(string raw)
     {
         string trimmed = raw.Trim();
 

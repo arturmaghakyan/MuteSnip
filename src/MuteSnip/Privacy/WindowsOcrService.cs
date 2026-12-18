@@ -11,6 +11,8 @@ namespace MuteSnip.Privacy;
 
 public sealed class WindowsOcrService
 {
+    public static bool HasAvailableLanguages() => CreateEngines().Count > 0;
+
     public async Task<IReadOnlyList<OcrLineBox>> RecognizeAsync(Bitmap bitmap)
     {
         if (bitmap.Width <= 0 || bitmap.Height <= 0)
@@ -105,11 +107,178 @@ public sealed class WindowsOcrService
                 }
             }
 
+            // Full-page OCR can silently drop a whole short line (for example a compact
+            // API_KEY=... assignment in a small image). Re-run OCR only for text-like
+            // horizontal bands that have no recognised word boxes yet.
+            await RecognizeUncoveredTextBandsAsync(bitmap, engines, allLines).ConfigureAwait(false);
+
             return allLines;
         }
         finally
         {
             upscaled?.Dispose();
+        }
+    }
+
+    private static async Task RecognizeUncoveredTextBandsAsync(
+        Bitmap bitmap,
+        List<OcrEngine> engines,
+        List<OcrLineBox> allLines)
+    {
+        foreach (var band in FindUncoveredTextBands(bitmap, allLines))
+        {
+            const int verticalPadding = 4;
+            var cropRect = Rectangle.FromLTRB(
+                0,
+                Math.Max(0, band.Top - verticalPadding),
+                bitmap.Width,
+                Math.Min(bitmap.Height, band.Bottom + 1 + verticalPadding));
+
+            using var cropped = CropBitmap(bitmap, cropRect);
+            int longest = Math.Max(cropped.Width, cropped.Height);
+            double focusedScale = longest > 0
+                ? Math.Min(2.0, (double)OcrEngine.MaxImageDimension / longest)
+                : 1.0;
+
+            Bitmap? focused = focusedScale > 1.0 ? UpscaleBitmap(cropped, focusedScale) : null;
+            try
+            {
+                double effectiveScale = focused is not null ? focusedScale : 1.0;
+                using var softwareBitmap = CreateSoftwareBitmap(focused ?? cropped);
+                await RecognizeWithEnginesAsync(
+                    softwareBitmap,
+                    engines,
+                    effectiveScale,
+                    cropRect.X,
+                    cropRect.Y,
+                    bitmap.Width,
+                    bitmap.Height,
+                    allLines).ConfigureAwait(false);
+            }
+            finally
+            {
+                focused?.Dispose();
+            }
+        }
+    }
+
+    private static List<Rectangle> FindUncoveredTextBands(Bitmap source, IReadOnlyList<OcrLineBox> recognisedLines)
+    {
+        var result = new List<Rectangle>();
+        if (source.Width < 32 || source.Height < 8)
+        {
+            return result;
+        }
+
+        Bitmap? converted = null;
+        Bitmap target = source;
+        if (source.PixelFormat != PixelFormat.Format32bppArgb)
+        {
+            converted = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(converted);
+            g.DrawImage(source, 0, 0, source.Width, source.Height);
+            target = converted;
+        }
+
+        try
+        {
+            var candidates = new List<(int Top, int Bottom)>();
+            var rect = new Rectangle(0, 0, target.Width, target.Height);
+            var data = target.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                const int horizontalContrastThreshold = 32;
+                const int minimumEdgePixelsPerRow = 20;
+                byte[] rowBytes = new byte[target.Width * 4];
+                int bandStart = -1;
+                var luminance = new int[target.Width];
+
+                for (int y = 0; y < target.Height; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), rowBytes, 0, rowBytes.Length);
+                    for (int x = 0; x < target.Width; x++)
+                    {
+                        int offset = x * 4;
+                        luminance[x] = (rowBytes[offset + 2] * 299 + rowBytes[offset + 1] * 587 + rowBytes[offset] * 114) / 1000;
+                    }
+
+                    int edges = 0;
+                    for (int x = 1; x < target.Width; x++)
+                    {
+                        if (Math.Abs(luminance[x] - luminance[x - 1]) > horizontalContrastThreshold)
+                        {
+                            edges++;
+                        }
+                    }
+
+                    bool textLike = edges >= minimumEdgePixelsPerRow;
+                    if (textLike && bandStart < 0)
+                    {
+                        bandStart = y;
+                    }
+                    else if (!textLike && bandStart >= 0)
+                    {
+                        AddCandidate(candidates, bandStart, y - 1);
+                        bandStart = -1;
+                    }
+                }
+
+                if (bandStart >= 0)
+                {
+                    AddCandidate(candidates, bandStart, target.Height - 1);
+                }
+            }
+            finally
+            {
+                target.UnlockBits(data);
+            }
+
+            foreach (var (top, bottom) in candidates)
+            {
+                bool covered = false;
+                foreach (var line in recognisedLines)
+                {
+                    foreach (var word in line.Words)
+                    {
+                        var b = word.Bounds;
+                        int overlap = Math.Min(b.Bottom, bottom + 1) - Math.Max(b.Top, top);
+                        if (overlap >= Math.Max(2, (int)Math.Ceiling(b.Height * 0.4)))
+                        {
+                            covered = true;
+                            break;
+                        }
+                    }
+
+                    if (covered)
+                    {
+                        break;
+                    }
+                }
+
+                if (!covered)
+                {
+                    result.Add(Rectangle.FromLTRB(0, top, target.Width, bottom + 1));
+                    if (result.Count >= 8)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            converted?.Dispose();
+        }
+    }
+
+    private static void AddCandidate(List<(int Top, int Bottom)> candidates, int top, int bottom)
+    {
+        int height = bottom - top + 1;
+        if (height is >= 8 and <= 128)
+        {
+            candidates.Add((top, bottom));
         }
     }
 

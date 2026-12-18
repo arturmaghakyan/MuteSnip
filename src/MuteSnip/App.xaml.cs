@@ -21,6 +21,8 @@ public partial class App : System.Windows.Application
     private QaContextCollector? _contextCollector;
     private ScreenshotExporter? _exporter;
     private AppSettings? _settings;
+    private DateTime _settingsLastWriteUtc;
+    private CompiledCustomPiiRules _customPiiRules = CompiledCustomPiiRules.Empty;
     private bool _isCapturing;
     private bool _isDelayPending;
     private QaContext? _lastContext;
@@ -44,14 +46,20 @@ public partial class App : System.Windows.Application
         }
 
         _settings = AppSettings.Load();
+        _customPiiRules = CompiledCustomPiiRules.Compile(_settings.CustomPiiRules);
         if (!File.Exists(AppSettings.DefaultSettingsPath))
         {
             _settings.Save();
         }
+        _settingsLastWriteUtc = GetSettingsLastWriteUtc();
 
         _capturer = new ScreenCapturer();
         _contextCollector = new QaContextCollector();
-        _exporter = new ScreenshotExporter(_settings.OutputDirectory, _settings.FileNameMask);
+        _exporter = new ScreenshotExporter(
+            _settings.OutputDirectory,
+            _settings.FileNameMask,
+            ScreenshotExporter.ParseFormat(_settings.ExportFormat),
+            _settings.JpegQuality);
 
         _hotkeyManager = new GlobalHotkeyManager();
         _hotkeyManager.RegisterConfiguredHotkeys(_settings.EnablePrintScreen, _settings.CaptureHotkey);
@@ -61,6 +69,8 @@ public partial class App : System.Windows.Application
         _trayService = new TrayService(_exporter.OutputDirectory, activeKeys, StartupManager.IsEnabled());
         _trayService.CaptureRequested += TriggerCapture;
         _trayService.DelayedCaptureRequested += OnDelayedCaptureRequested;
+        _trayService.OpenImageRequested += OnOpenImageRequested;
+        _trayService.PasteImageRequested += OnPasteImageRequested;
         _trayService.CopyLastMarkdownRequested += OnCopyLastMarkdownRequested;
         _trayService.OutputDirectoryChanged += OnOutputDirectoryChanged;
         _trayService.OpenSettingsRequested += OnOpenSettingsRequested;
@@ -82,6 +92,7 @@ public partial class App : System.Windows.Application
 
         _settings.OutputDirectory = newDirectory;
         _settings.Save();
+        _settingsLastWriteUtc = GetSettingsLastWriteUtc();
         _exporter.SetOutputDirectory(newDirectory);
 
         _trayService?.ShowNotification("Save folder updated", newDirectory);
@@ -115,19 +126,54 @@ public partial class App : System.Windows.Application
 
     private void OnReloadSettingsRequested()
     {
+        ApplyReloadedSettings(showNotification: true);
+    }
+
+    private void RefreshSettingsIfChanged()
+    {
+        var currentWriteUtc = GetSettingsLastWriteUtc();
+        if (currentWriteUtc != DateTime.MinValue && currentWriteUtc != _settingsLastWriteUtc)
+        {
+            ApplyReloadedSettings(showNotification: false);
+        }
+    }
+
+    private void ApplyReloadedSettings(bool showNotification)
+    {
         if (_hotkeyManager is null || _exporter is null)
         {
             return;
         }
 
         _settings = AppSettings.Load();
+        _settingsLastWriteUtc = GetSettingsLastWriteUtc();
+        _customPiiRules = CompiledCustomPiiRules.Compile(_settings.CustomPiiRules);
         _exporter.SetOutputDirectory(_settings.OutputDirectory);
         _exporter.SetFileNameMask(_settings.FileNameMask);
+        _exporter.SetExportFormat(ScreenshotExporter.ParseFormat(_settings.ExportFormat), _settings.JpegQuality);
         _hotkeyManager.RegisterConfiguredHotkeys(_settings.EnablePrintScreen, _settings.CaptureHotkey);
 
         string activeKeys = _hotkeyManager.GetActiveHotkeysLabel();
         _trayService?.UpdateConfiguration(_exporter.OutputDirectory, activeKeys);
-        _trayService?.ShowNotification("Settings reloaded", $"Active hotkeys: {activeKeys}");
+        if (showNotification)
+        {
+            string formatLabel = _exporter.Format == ExportImageFormat.Jpeg ? $"JPEG ({_exporter.JpegQuality}%)" : "PNG";
+            _trayService?.ShowNotification("Settings reloaded", $"Format: {formatLabel} • Hotkeys: {activeKeys}");
+        }
+    }
+
+    private static DateTime GetSettingsLastWriteUtc()
+    {
+        try
+        {
+            return File.Exists(AppSettings.DefaultSettingsPath)
+                ? File.GetLastWriteTimeUtc(AppSettings.DefaultSettingsPath)
+                : DateTime.MinValue;
+        }
+        catch
+        {
+            return DateTime.MinValue;
+        }
     }
 
     private async void OnDelayedCaptureRequested(int delaySeconds)
@@ -187,6 +233,153 @@ public partial class App : System.Windows.Application
             enabled ? "Enabled — MuteSnip will launch automatically on sign-in." : "Disabled.");
     }
 
+    private void OnOpenImageRequested()
+    {
+        if (_isCapturing)
+        {
+            return;
+        }
+
+        using var dialog = new System.Windows.Forms.OpenFileDialog
+        {
+            Title = "Open image in MuteSnip",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
+        {
+            return;
+        }
+
+        try
+        {
+            using var loaded = new System.Drawing.Bitmap(dialog.FileName);
+            var copy = new System.Drawing.Bitmap(loaded.Width, loaded.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = System.Drawing.Graphics.FromImage(copy))
+            {
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+            }
+
+            OpenBitmapInOverlay(copy, Path.GetFileName(dialog.FileName));
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("Cannot open image", ex.Message);
+        }
+    }
+
+    private void OnPasteImageRequested()
+    {
+        if (_isCapturing)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!System.Windows.Clipboard.ContainsImage())
+            {
+                _trayService?.ShowNotification("Clipboard has no image", "Copy an image first, then click Paste image from clipboard.");
+                return;
+            }
+
+            var source = System.Windows.Clipboard.GetImage();
+            if (source is null)
+            {
+                _trayService?.ShowNotification("Clipboard image unreadable", "Could not read bitmap from the clipboard.");
+                return;
+            }
+
+            var bitmap = BitmapFromBitmapSource(source);
+            OpenBitmapInOverlay(bitmap, "Clipboard");
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("Paste failed", ex.Message);
+        }
+    }
+
+    private void OpenBitmapInOverlay(System.Drawing.Bitmap bitmap, string sourceLabel)
+    {
+        if (_isCapturing || _capturer is null || _contextCollector is null || _exporter is null)
+        {
+            bitmap.Dispose();
+            return;
+        }
+
+        _isCapturing = true;
+        bool ownershipTransferred = false;
+        try
+        {
+            RefreshSettingsIfChanged();
+            var monitors = _capturer.ListMonitors();
+            var primary = monitors.FirstOrDefault(m => m.IsPrimary);
+            var workArea = primary?.PhysicalBounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+            var displayBounds = ComputeFitToMonitorBounds(new System.Drawing.Size(bitmap.Width, bitmap.Height), workArea);
+
+            using var captured = new CapturedScreen(bitmap, displayBounds);
+            ownershipTransferred = true;
+            var context = _contextCollector.CaptureForegroundContext() with
+            {
+                AppDisplayName = sourceLabel,
+                WindowTitle = sourceLabel,
+                BrowserUrl = null
+            };
+
+            RunOverlaySession(captured, context, startPreSelected: true);
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("MuteSnip error", ex.Message);
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+            {
+                bitmap.Dispose();
+            }
+
+            _isCapturing = false;
+        }
+    }
+
+    internal static System.Drawing.Rectangle ComputeFitToMonitorBounds(
+        System.Drawing.Size imageSize,
+        System.Drawing.Rectangle monitorBounds,
+        double maxFraction = 0.88)
+    {
+        int imgW = Math.Max(1, imageSize.Width);
+        int imgH = Math.Max(1, imageSize.Height);
+        int maxW = Math.Max(200, (int)Math.Floor(monitorBounds.Width * maxFraction));
+        int maxH = Math.Max(150, (int)Math.Floor(monitorBounds.Height * maxFraction));
+
+        double scale = Math.Min(1.0, Math.Min((double)maxW / imgW, (double)maxH / imgH));
+        int drawW = Math.Max(1, (int)Math.Round(imgW * scale));
+        int drawH = Math.Max(1, (int)Math.Round(imgH * scale));
+
+        int left = monitorBounds.Left + (monitorBounds.Width - drawW) / 2;
+        int top = monitorBounds.Top + (monitorBounds.Height - drawH) / 2;
+        return new System.Drawing.Rectangle(left, top, drawW, drawH);
+    }
+
+    private static System.Drawing.Bitmap BitmapFromBitmapSource(System.Windows.Media.Imaging.BitmapSource source)
+    {
+        using var ms = new MemoryStream();
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(source));
+        encoder.Save(ms);
+        ms.Position = 0;
+
+        using var loaded = new System.Drawing.Bitmap(ms);
+        var copy = new System.Drawing.Bitmap(loaded.Width, loaded.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = System.Drawing.Graphics.FromImage(copy);
+        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+        g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+        return copy;
+    }
+
     private void TriggerCapture()
     {
         if (_isCapturing || _capturer is null || _contextCollector is null || _exporter is null)
@@ -197,54 +390,15 @@ public partial class App : System.Windows.Application
         _isCapturing = true;
         try
         {
+            RefreshSettingsIfChanged();
             using var captured = _capturer.CaptureVirtualScreen(includeCursor: true);
             var context = _contextCollector.CaptureForegroundContext();
             if ((_settings?.SanitizeContextUrl ?? true) && !string.IsNullOrWhiteSpace(context.BrowserUrl))
             {
                 context = context with { BrowserUrl = UrlSanitizer.Sanitize(context.BrowserUrl) };
             }
-            bool includeFooter = _settings?.IncludeContextFooter ?? false;
-            bool useSolidRedaction = _settings?.UseSolidRedaction ?? false;
-            string annotationSize = _settings?.AnnotationSize ?? "M";
 
-            var overlay = new OverlayWindow(captured, context, includeFooter, useSolidRedaction, annotationSize);
-
-            bool? dialogResult = overlay.ShowDialog();
-            if (_settings is not null &&
-                (overlay.IncludeContextFooter != _settings.IncludeContextFooter
-                 || overlay.UseSolidRedaction != _settings.UseSolidRedaction
-                 || overlay.AnnotationSizeCode != _settings.AnnotationSize))
-            {
-                _settings.IncludeContextFooter = overlay.IncludeContextFooter;
-                _settings.UseSolidRedaction = overlay.UseSolidRedaction;
-                _settings.AnnotationSize = overlay.AnnotationSizeCode;
-                _settings.Save();
-            }
-
-            if (dialogResult == true && overlay.CroppedResult is not null)
-            {
-                using var cropped = overlay.CroppedResult;
-                _lastContext = overlay.CapturedContext;
-                _lastScreenshotFileName = null;
-
-                switch (overlay.Action)
-                {
-                    case OverlayAction.Copy:
-                        _exporter.Copy(cropped);
-                        _trayService?.ShowNotification(
-                            "Screenshot copied",
-                            $"{cropped.Width}x{cropped.Height} px. Tray: \"Copy last environment (MD)\" for the text block.");
-                        break;
-
-                    case OverlayAction.Save:
-                        var result = _exporter.Save(cropped);
-                        _lastScreenshotFileName = Path.GetFileName(result.FilePath);
-                        _trayService?.ShowNotification(
-                            "Screenshot saved",
-                            $"{Path.GetFileName(result.FilePath)} ({result.Width}x{result.Height} px)");
-                        break;
-                }
-            }
+            RunOverlaySession(captured, context, startPreSelected: false);
         }
         catch (Exception ex)
         {
@@ -253,6 +407,69 @@ public partial class App : System.Windows.Application
         finally
         {
             _isCapturing = false;
+        }
+    }
+
+    private void RunOverlaySession(CapturedScreen captured, QaContext context, bool startPreSelected)
+    {
+        if (_exporter is null)
+        {
+            return;
+        }
+
+        bool includeFooter = _settings?.IncludeContextFooter ?? false;
+        bool useSolidRedaction = _settings?.UseSolidRedaction ?? false;
+        string annotationSize = _settings?.AnnotationSize ?? "M";
+        bool autoBlurOnSelect = _settings?.AutoBlurOnSelect ?? false;
+        string exportFormatLabel = _exporter.Format == ExportImageFormat.Jpeg ? "JPEG" : "PNG";
+
+        var overlay = new OverlayWindow(
+            captured,
+            context,
+            includeFooter,
+            useSolidRedaction,
+            annotationSize,
+            _customPiiRules,
+            autoBlurOnSelect,
+            startPreSelected,
+            exportFormatLabel);
+
+        bool? dialogResult = overlay.ShowDialog();
+        if (_settings is not null &&
+            (overlay.IncludeContextFooter != _settings.IncludeContextFooter
+             || overlay.UseSolidRedaction != _settings.UseSolidRedaction
+             || overlay.AnnotationSizeCode != _settings.AnnotationSize))
+        {
+            _settings.IncludeContextFooter = overlay.IncludeContextFooter;
+            _settings.UseSolidRedaction = overlay.UseSolidRedaction;
+            _settings.AnnotationSize = overlay.AnnotationSizeCode;
+            _settings.Save();
+            _settingsLastWriteUtc = GetSettingsLastWriteUtc();
+        }
+
+        if (dialogResult == true && overlay.CroppedResult is not null)
+        {
+            using var cropped = overlay.CroppedResult;
+            _lastContext = overlay.CapturedContext;
+            _lastScreenshotFileName = null;
+
+            switch (overlay.Action)
+            {
+                case OverlayAction.Copy:
+                    _exporter.Copy(cropped);
+                    _trayService?.ShowNotification(
+                        "Screenshot copied",
+                        $"{cropped.Width}x{cropped.Height} px. Tray: \"Copy last environment (MD)\" for the text block.");
+                    break;
+
+                case OverlayAction.Save:
+                    var result = _exporter.Save(cropped);
+                    _lastScreenshotFileName = Path.GetFileName(result.FilePath);
+                    _trayService?.ShowNotification(
+                        "Screenshot saved",
+                        $"{Path.GetFileName(result.FilePath)} ({result.Width}x{result.Height} px)");
+                    break;
+            }
         }
     }
 

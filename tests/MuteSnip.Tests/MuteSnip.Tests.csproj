@@ -22,4 +22,8 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="TestData\bug001-api-key.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

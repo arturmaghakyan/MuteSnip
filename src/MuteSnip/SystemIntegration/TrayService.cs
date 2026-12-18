@@ -18,6 +18,8 @@ public sealed class TrayService : IDisposable
 
     public event Action? CaptureRequested;
     public event Action<int>? DelayedCaptureRequested;
+    public event Action? OpenImageRequested;
+    public event Action? PasteImageRequested;
     public event Action? CopyLastMarkdownRequested;
     public event Action<string>? OutputDirectoryChanged;
     public event Action? OpenSettingsRequested;
@@ -35,6 +37,8 @@ public sealed class TrayService : IDisposable
         _captureMenuItem = menu.Items.Add($"Capture screenshot ({activeHotkeysLabel})", null, (_, _) => CaptureRequested?.Invoke());
         menu.Items.Add("Capture with 3s delay", null, (_, _) => DelayedCaptureRequested?.Invoke(3));
         menu.Items.Add("Capture with 5s delay", null, (_, _) => DelayedCaptureRequested?.Invoke(5));
+        menu.Items.Add("Open image...", null, (_, _) => OpenImageRequested?.Invoke());
+        menu.Items.Add("Paste image from clipboard", null, (_, _) => PasteImageRequested?.Invoke());
         menu.Items.Add("Copy last environment (MD)", null, (_, _) => CopyLastMarkdownRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open screenshots folder", null, (_, _) => OpenOutputFolder());

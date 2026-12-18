@@ -10,6 +10,9 @@
         Background="Black"
         Cursor="Cross"
         KeyDown="Window_KeyDown"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        PreviewKeyUp="Window_PreviewKeyUp"
+        Deactivated="Window_Deactivated"
         PreviewMouseWheel="Window_PreviewMouseWheel"
         MouseLeftButtonDown="Window_MouseLeftButtonDown"
         MouseMove="Window_MouseMove"
@@ -252,6 +255,22 @@
                         <Rectangle Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" RadiusX="1.5" RadiusY="1.5" />
                     </Button>
 
+                    <!-- Ellipse / Oval tool -->
+                    <Button x:Name="EllipseToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Oval / Ellipse (7 / O) — Hold Shift for a circle"
+                            Click="EllipseToolButton_Click">
+                        <Ellipse Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" />
+                    </Button>
+
+                    <!-- Straight Line tool -->
+                    <Button x:Name="LineToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Line (8 / I) — Straight line without arrowhead (Shift to snap 45°)"
+                            Click="LineToolButton_Click">
+                        <Line X1="2" Y1="12" X2="13" Y2="2" Stroke="#F8FAFC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="15" Height="14" />
+                    </Button>
+
                     <!-- Arrow tool -->
                     <Button x:Name="ArrowToolButton"
                             Style="{StaticResource ToolbarButtonStyle}"
@@ -317,7 +336,7 @@
                     <!-- Text annotation tool -->
                     <Button x:Name="TextToolButton"
                             Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Text (6 / T) — Click anywhere to type; Enter to apply, Esc to cancel"
+                            local:OverlayWindow.HintText="Text (6 / T) — Click to type; Shift+Enter — new line, Enter — apply, Esc — cancel"
                             Click="TextToolButton_Click">
                         <TextBlock Text="T" Foreground="#F8FAFC" FontFamily="Segoe UI" FontSize="13.5" FontWeight="Bold" />
                     </Button>
@@ -478,7 +497,8 @@
                      FontWeight="Bold"
                      FontSize="15"
                      Cursor="IBeam"
-                     AcceptsReturn="False"
+                     AcceptsReturn="True"
+                     TextWrapping="NoWrap"
                      PreviewKeyDown="InlineTextEditor_PreviewKeyDown">
                 <TextBox.Effect>
                     <DropShadowEffect Color="White" BlurRadius="6" ShadowDepth="0" Opacity="0.85" />
