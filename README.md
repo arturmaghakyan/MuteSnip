@@ -166,5 +166,5 @@ Open `docs/pii-test-sandbox.html` in any browser, capture the page, and press `P
 
 ## License
 
-MIT — see [LICENSE](LICENSE).  
+GNU GPL v3 — see [LICENSE](LICENSE).  
 Created by **Artur Maghakyan** ([@arturmaghakyan](https://github.com/arturmaghakyan)).
