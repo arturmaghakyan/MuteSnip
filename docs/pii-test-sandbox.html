@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QA Screenshot &amp; Auto-Blur Test Sandbox (Synthetic Data)</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #0284c7;
+      --danger: #ef4444;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+    header {
+      max-width: 1280px;
+      margin: 0 auto 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    header h1 { margin: 0; font-size: 22px; }
+    header p { margin: 0; color: var(--muted); font-size: 13px; }
+    .grid {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .card.full { grid-column: 1 / -1; }
+    .card h2 {
+      margin: 0 0 14px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: #0369a1;
+    }
+    .badge.new {
+      background: #dcfce7;
+      color: #166534;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .form-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .req { color: var(--danger); }
+    .input-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      background: #fff;
+      font-size: 13px;
+      min-height: 33px;
+    }
+    .checkbox-row {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text);
+      font-size: 13px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    th {
+      background: #f8fafc;
+      color: #334155;
+      font-weight: 600;
+    }
+    pre {
+      margin: 0;
+      padding: 14px;
+      border-radius: 8px;
+      background: var(--code-bg);
+      color: var(--code-text);
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12.5px;
+      line-height: 1.6;
+      overflow-x: auto;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    button.qa-btn {
+      border: 1px solid #0284c7;
+      background: #0284c7;
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button.qa-btn.secondary {
+      background: #fff;
+      color: #0f172a;
+      border-color: var(--border);
+    }
+    button.qa-btn:hover { opacity: 0.9; }
+    .url-preview {
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      background: #f8fafc;
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      word-break: break-all;
+      color: #334155;
+    }
+    .delay-playground {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+    .dropdown-wrap {
+      position: relative;
+      display: inline-block;
+    }
+    .dropdown-menu {
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      margin-top: 6px;
+      min-width: 210px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+      padding: 6px;
+      z-index: 20;
+    }
+    .dropdown-menu.open { display: block; }
+    .dropdown-item {
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .dropdown-item:hover { background: #e0f2fe; }
+    .hover-target {
+      position: relative;
+      display: inline-block;
+      padding: 8px 14px;
+      border: 1px dashed #0284c7;
+      border-radius: 6px;
+      background: #f0f9ff;
+      color: #0369a1;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: default;
+    }
+    .hover-tooltip {
+      display: none;
+      position: absolute;
+      left: 0;
+      top: calc(100% + 8px);
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 400;
+      white-space: nowrap;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+      z-index: 20;
+    }
+    .hover-target:hover .hover-tooltip { display: block; }
+    .split-surfaces {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .surface-light {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.65;
+    }
+    .surface-dark {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.65;
+    }
+    .checklist {
+      margin: 0;
+      padding-left: 18px;
+      line-height: 1.7;
+      color: #334155;
+      font-size: 13px;
+    }
+    code.kbd {
+      background: #e2e8f0;
+      color: #0f172a;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>QA Screenshot &amp; Auto-Blur Test Sandbox (100% Synthetic Data)</h1>
+    <p>Verify Auto-Blur (<code class="kbd">P</code>), Solid Redaction (<code class="kbd">X</code>), Highlighter (<code class="kbd">5/L</code>), Text (<code class="kbd">6/T</code>), Resize handles, Delayed capture (<code class="kbd">3s/5s</code>), and URL Sanitizer (<code class="kbd">F</code> / <code class="kbd">M</code>).</p>
+  </header>
+
+  <main class="grid">
+    <!-- 1. Russia (152-FZ) -->
+    <section class="card">
+      <h2>Карточка клиента <span class="badge">RU · 152-ФЗ</span></h2>
+      <div class="form-grid">
+        <div class="field">
+          <label>Тип профиля<span class="req">*</span></label>
+          <div class="input-box">Базовый тариф</div>
+        </div>
+        <div class="field">
+          <label>Фамилия<span class="req">*</span></label>
+          <div class="input-box">Иванов</div>
+        </div>
+        <div class="field">
+          <label>Имя<span class="req">*</span></label>
+          <div class="input-box">Алексей</div>
+        </div>
+        <div class="field">
+          <label>Отчество</label>
+          <div class="input-box">Петрович</div>
+        </div>
+        <div class="field">
+          <label>Дата рождения</label>
+          <div class="input-box">01.02.1990</div>
+        </div>
+        <div class="field">
+          <label>ИНН</label>
+          <div class="input-box">000000000184</div>
+        </div>
+        <div class="field">
+          <label>СНИЛС</label>
+          <div class="input-box">001001001 12</div>
+        </div>
+        <div class="field">
+          <label>Серия документа<span class="req">*</span></label>
+          <div class="input-box">4512</div>
+        </div>
+        <div class="field">
+          <label>Номер документа<span class="req">*</span></label>
+          <div class="input-box">654321</div>
+        </div>
+        <div class="field">
+          <label>Мобильный телефон</label>
+          <div class="input-box">+79990001122</div>
+        </div>
+        <div class="field">
+          <label>Электронный адрес</label>
+          <div class="input-box">qa.user@example.org</div>
+        </div>
+        <div class="field">
+          <label>Клиент</label>
+          <div class="input-box">Волкова А.В.</div>
+        </div>
+      </div>
+      <div class="checkbox-row">
+        <input type="checkbox" checked readonly />
+        <span>Согласие на рассылку (не должно блюриться)</span>
+      </div>
+    </section>
+
+    <!-- 2. CIS (KZ / BY / General) -->
+    <section class="card">
+      <h2>Профиль клиента <span class="badge">CIS · KZ / BY</span></h2>
+      <div class="form-grid two">
+        <div class="field">
+          <label>ФИО</label>
+          <div class="input-box">Тестов Тимур Серикович</div>
+        </div>
+        <div class="field">
+          <label>ИИН</label>
+          <div class="input-box">910315000123</div>
+        </div>
+        <div class="field">
+          <label>IBAN</label>
+          <div class="input-box">KZ86125KZT5004100100</div>
+        </div>
+        <div class="field">
+          <label>Телефон</label>
+          <div class="input-box">+375 29 555-12-34</div>
+        </div>
+        <div class="field">
+          <label>Email</label>
+          <div class="input-box">timur.qa@example.org</div>
+        </div>
+        <div class="field">
+          <label>Адрес проживания</label>
+          <div class="input-box">ул. Примерная, д. 1, кв. 1</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. US / EU / UK (GDPR / CCPA / UK GDPR) -->
+    <section class="card">
+      <h2>Customer Profile <span class="badge">US / EU / UK · GDPR &amp; CCPA</span></h2>
+      <div class="form-grid two">
+        <div class="field">
+          <label>First Name</label>
+          <div class="input-box">Hannah</div>
+        </div>
+        <div class="field">
+          <label>Last Name</label>
+          <div class="input-box">Doe</div>
+        </div>
+        <div class="field">
+          <label>Date of Birth</label>
+          <div class="input-box">1990-01-01</div>
+        </div>
+        <div class="field">
+          <label>SSN</label>
+          <div class="input-box">123-45-6789</div>
+        </div>
+        <div class="field">
+          <label>IBAN</label>
+          <div class="input-box">DE89 3704 0044 0532 0130 00</div>
+        </div>
+        <div class="field">
+          <label>National Insurance</label>
+          <div class="input-box">QQ 12 34 56 C</div>
+        </div>
+        <div class="field">
+          <label>Phone Number</label>
+          <div class="input-box">+1 (202) 555-0142</div>
+        </div>
+        <div class="field">
+          <label>Home Address</label>
+          <div class="input-box">123 Example Street, Apt 1</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. PCI-DSS Test Cards Table (includes 2-line wrapped headers) -->
+    <section class="card">
+      <h2>Payment Test Cards <span class="badge">PCI-DSS · Wrapped Headers</span></h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Type</th>
+            <th>Card Number</th>
+            <th>Card<br />Holder</th>
+            <th>Expire<br />Date</th>
+            <th>CSC2</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>VISA</td>
+            <td>4242 4242 4242 4242</td>
+            <td>JOHN DOE</td>
+            <td>12/2030</td>
+            <td>123</td>
+            <td>Success</td>
+          </tr>
+          <tr>
+            <td>MasterCard</td>
+            <td>5500000000000004</td>
+            <td>JANE SMITH</td>
+            <td>08/2029</td>
+            <td>456</td>
+            <td>Success</td>
+          </tr>
+          <tr>
+            <td>VISA</td>
+            <td>4000-0566-5566-5556</td>
+            <td>TEST USER</td>
+            <td>03/2028</td>
+            <td>789</td>
+            <td>Insufficient funds</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 5. DevTools / API Secrets -->
+    <section class="card full">
+      <h2>DevTools &amp; Config Secrets <span class="badge">API Keys · Tokens · DB Credentials</span></h2>
+      <pre>Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+OPENAI_API_KEY=sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+GITHUB_TOKEN=ghp_1234567890abcdefghij1234567890
+TELEGRAM_BOT=123456789:AAHfiqksKZ8WmR2zSjiQ7_v4TMAKdiHm9T0
+DATABASE_URL=postgres://app_admin:SuperSecretPass99@192.168.10.45:5432/prod_db
+X-Client-Mac: 00:1A:2B:3C:4D:5E   |   Handle: @qa_lead_user   |   App: Chrome 131.0.6778.86 (should NOT blur version)</pre>
+    </section>
+
+    <!-- 6. URL Sanitizer Test (Footer & MD) -->
+    <section class="card">
+      <h2>URL Sanitizer Test <span class="badge new">Footer (F) &amp; Markdown (M)</span></h2>
+      <p style="margin:0 0 10px;color:var(--muted);font-size:12.5px;">
+        Inject synthetic secrets into the browser address bar, then capture and press <code class="kbd">F</code> or <code class="kbd">M</code>. Safe params (<code>page=2</code>, <code>tab=orders</code>) must stay visible while secrets become <code>[REDACTED]</code>.
+      </p>
+      <div class="btn-row">
+        <button class="qa-btn" onclick="applySensitiveUrl()">Inject secret URL params</button>
+        <button class="qa-btn secondary" onclick="resetUrl()">Reset URL</button>
+      </div>
+      <div class="url-preview" id="urlPreview"></div>
+    </section>
+
+    <!-- 7. Delayed Capture Playground (3s / 5s) -->
+    <section class="card">
+      <h2>Delayed Capture Playground <span class="badge new">Tray: 3s / 5s Delay</span></h2>
+      <p style="margin:0 0 12px;color:var(--muted);font-size:12.5px;">
+        Trigger <strong>Capture with 3s delay</strong> from the tray, then immediately open the dropdown or hover the badge below before the timer fires.
+      </p>
+      <div class="delay-playground">
+        <div class="dropdown-wrap">
+          <button class="qa-btn" id="dropdownToggle" type="button">Open QA Action Menu ▾</button>
+          <div class="dropdown-menu" id="dropdownMenu">
+            <div class="dropdown-item">Export diagnostic bundle</div>
+            <div class="dropdown-item">Impersonate staging user</div>
+            <div class="dropdown-item" style="color:#dc2626;">Force 500 gateway error</div>
+          </div>
+        </div>
+        <div class="hover-target">
+          Hover here for tooltip test
+          <div class="hover-tooltip">Tooltip captured cleanly via 3s delay!</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. Highlighter, Text & Resize Surface Playground -->
+    <section class="card full">
+      <h2>Annotations, Highlighter (<code class="kbd">5/L</code>), Text (<code class="kbd">6/T</code>) &amp; Solid Redaction (<code class="kbd">X</code>) <span class="badge new">Light &amp; Dark Surfaces</span></h2>
+      <div class="split-surfaces">
+        <div class="surface-light">
+          <strong>Light Log Surface (test Highlighter + Text):</strong><br />
+          [12:04:11] INFO  Checkout session initialized (order #88412)<br />
+          [12:04:12] WARN  Promo code validation timed out after 3000ms<br />
+          [12:04:13] ERROR POST /api/v2/payments returned HTTP 502 Bad Gateway
+        </div>
+        <div class="surface-dark">
+          <strong>Dark Console Surface (test Text contrast + S/M/L):</strong><br />
+          TypeError: Cannot read properties of undefined (reading 'amount')<br />
+          &nbsp;&nbsp;at submitOrder (checkout.bundle.js:1482:19)<br />
+          &nbsp;&nbsp;at HTMLButtonElement.onClick (checkout.bundle.js:1509:7)
+        </div>
+      </div>
+    </section>
+
+    <!-- 9. Quick Manual QA Checklist -->
+    <section class="card full">
+      <h2>Quick v1.0 Verification Checklist</h2>
+      <ol class="checklist">
+        <li><strong>PII Auto-Blur &amp; Solid:</strong> capture cards 1–5, press <code class="kbd">P</code> → verify all sensitive fields &amp; dark DevTools secrets blur, while <em>Согласие на рассылку</em> and <em>Chrome 131.0.6778.86</em> stay clear. Press <code class="kbd">X</code> to switch <strong>Mosaic ↔ Solid</strong>.</li>
+        <li><strong>Resize + PII re-scan:</strong> capture half of card 1, press <code class="kbd">P</code>, drag a resize handle to include the rest of card 1 → button shows <code>PII: N*</code>, press <code class="kbd">P</code> again to scan newly exposed fields. Right-click mid-resize to cancel.</li>
+        <li><strong>Highlighter &amp; Text:</strong> press <code class="kbd">5</code>/<code class="kbd">L</code> to highlight the HTTP 502 line; press <code class="kbd">6</code>/<code class="kbd">T</code>, click to type text containing letters <code>r p f s</code> (shortcuts must not fire), press <code class="kbd">Enter</code>. Test <code class="kbd">S</code> for <code>S / M / L</code>.</li>
+        <li><strong>URL Sanitizer &amp; Footer:</strong> click <em>Inject secret URL params</em> above, capture near the bottom edge of the screen, press <code class="kbd">F</code> and <code class="kbd">M</code> → verify footer stays inside screen bounds and URL secrets are <code>[REDACTED]</code>.</li>
+        <li><strong>Tray &amp; Settings:</strong> test <em>Capture with 3s delay</em> on the dropdown/tooltip, test <em>Edit settings.json...</em> → <em>Reload settings</em>, and toggle <em>Start with Windows</em>.</li>
+      </ol>
+    </section>
+  </main>
+
+  <script>
+    const urlPreview = document.getElementById('urlPreview');
+    function refreshUrlPreview() {
+      urlPreview.textContent = window.location.href;
+    }
+    function applySensitiveUrl() {
+      const secretQuery = '?page=2&token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123456789&api_key=sk-test-987654321&email=qa.lead%40example.org&tab=orders';
+      const secretHash = '#access_token=oauth_live_secret_999&view=details';
+      try {
+        history.replaceState(null, '', window.location.pathname + secretQuery + secretHash);
+      } catch (e) {
+        // Fallback when browser blocks query replaceState on file:// origin
+        window.location.hash = 'access_token=oauth_live_secret_999&api_key=sk-test-987654321&email=qa.lead@example.org&tab=orders';
+      }
+      refreshUrlPreview();
+    }
+    function resetUrl() {
+      try {
+        history.replaceState(null, '', window.location.pathname);
+      } catch (e) {
+        window.location.hash = '';
+      }
+      refreshUrlPreview();
+    }
+    refreshUrlPreview();
+
+    // Dropdown that closes on outside click / blur (realistic delayed-capture test)
+    const toggleBtn = document.getElementById('dropdownToggle');
+    const menu = document.getElementById('dropdownMenu');
+    toggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu.classList.toggle('open');
+    });
+    document.addEventListener('click', () => menu.classList.remove('open'));
+    window.addEventListener('blur', () => menu.classList.remove('open'));
+  </script>
+</body>
+</html>

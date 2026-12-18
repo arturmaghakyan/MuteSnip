@@ -1,0 +1,612 @@
+using System.Drawing;
+using MuteSnip.Annotations;
+using MuteSnip.Privacy;
+using Xunit;
+
+namespace MuteSnip.Tests;
+
+public class PiiDetectorTests
+{
+    private static OcrLineBox MakeLine(params string[] words) => MakeLineAt(10, 20, words);
+
+    private static OcrLineBox MakeLineAt(int startX, int y, params string[] words)
+    {
+        var boxes = new List<OcrWordBox>(words.Length);
+        int x = startX;
+        foreach (string w in words)
+        {
+            int width = Math.Max(16, w.Length * 8);
+            boxes.Add(new OcrWordBox(w, new Rectangle(x, y, width, 18)));
+            x += width + 6;
+        }
+
+        return new OcrLineBox(string.Join(" ", words), boxes);
+    }
+
+    private static OcrLineBox MakeRowCells(int y, params (int X, string Text)[] cells)
+    {
+        var boxes = new List<OcrWordBox>();
+        var allWords = new List<string>();
+
+        foreach (var (cellX, text) in cells)
+        {
+            int x = cellX;
+            foreach (string word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int width = Math.Max(14, word.Length * 8);
+                boxes.Add(new OcrWordBox(word, new Rectangle(x, y, width, 18)));
+                allWords.Add(word);
+                x += width + 6;
+            }
+        }
+
+        return new OcrLineBox(string.Join(" ", allWords), boxes);
+    }
+
+    [Fact]
+    public void Detect_FindsEmailAndBoundsOnlyEmailWord()
+    {
+        var line = MakeLine("Contact:", "qa.engineer@example.com", "today");
+        var matches = PiiDetector.Detect([line], new Size(600, 200));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("Email", match.Category);
+        Assert.Equal("qa.engineer@example.com", match.Sample);
+        Assert.True(match.Bounds.Left <= line.Words[1].Bounds.Left);
+        Assert.True(match.Bounds.Right >= line.Words[1].Bounds.Right);
+        Assert.True(match.Bounds.Right < line.Words[2].Bounds.Right);
+    }
+
+    [Fact]
+    public void Detect_FindsJwtAndPrefixedApiKeys()
+    {
+        const string jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        const string key = "ghp_1234567890abcdefghij1234567890";
+
+        var lines = new[]
+        {
+            MakeLine("Authorization:", "Bearer", jwt),
+            MakeLine("Token:", key)
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1200, 400));
+
+        Assert.Contains(matches, m => m.Category == "JWT");
+        Assert.Contains(matches, m => m.Category == "API Key" && m.Sample == key);
+    }
+
+    [Fact]
+    public void Detect_FindsValidLuhnCardAcrossMultipleWordsAndIgnoresInvalidCard()
+    {
+        // Valid Visa test card (4111 1111 1111 1111 passes Luhn)
+        var validCardLine = MakeLine("Card:", "4111", "1111", "1111", "1111");
+        // Invalid checksum (4111 1111 1111 1112 fails Luhn)
+        var invalidCardLine = MakeLine("Order:", "4111", "1111", "1111", "1112");
+
+        var matches = PiiDetector.Detect([validCardLine, invalidCardLine], new Size(800, 300));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("Card", match.Category);
+        // Should span from first card word to last card word
+        Assert.True(match.Bounds.Left <= validCardLine.Words[1].Bounds.Left);
+        Assert.True(match.Bounds.Right >= validCardLine.Words[4].Bounds.Right);
+    }
+
+    [Fact]
+    public void Detect_FindsIpv4AndIgnoresBrowserVersionNumbers()
+    {
+        var ipLine = MakeLine("Server:", "192.168.1.42");
+        var versionLine = MakeLine("Chrome", "131.0.6778.86");
+
+        var matches = PiiDetector.Detect([ipLine, versionLine], new Size(800, 300));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("IP", match.Category);
+        Assert.Equal("192.168.1.42", match.Sample);
+    }
+
+    [Fact]
+    public void Detect_FindsPhoneNumbersAndIgnoresIsoDates()
+    {
+        var phoneLine = MakeLine("Phone:", "+1", "(555)", "123-4567");
+        var dateLine = MakeLine("Date:", "2026-12-09");
+
+        var matches = PiiDetector.Detect([phoneLine, dateLine], new Size(800, 300));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("Phone", match.Category);
+    }
+
+    [Fact]
+    public void Detect_FindsSecretValueInKeyValueAssignments()
+    {
+        var line = MakeLine("api_key=super_secret_value_123");
+        var matches = PiiDetector.Detect([line], new Size(800, 200));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("Secret", match.Category);
+        Assert.Equal("super_secret_value_123", match.Sample);
+    }
+
+    [Fact]
+    public void Detect_FindsOcrGarbledCardNumber()
+    {
+        var line = MakeLine("Card:", "4111I11111111111");
+        var matches = PiiDetector.Detect([line], new Size(800, 200));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("Card", match.Category);
+    }
+
+    [Fact]
+    public void Detect_FindsCompactRussianAndInternationalPhones()
+    {
+        var lines = new[]
+        {
+            MakeLineAt(10, 20, "+79990001122"),
+            MakeLineAt(10, 60, "Call", "89005550199", "now")
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(800, 200));
+
+        Assert.Equal(2, matches.Count);
+        Assert.All(matches, m => Assert.Equal("Phone", m.Category));
+    }
+
+    [Fact]
+    public void Detect_FindsValidRussianInnAndRejectsInvalidChecksum()
+    {
+        var validLine = MakeLineAt(10, 20, "000000000184");
+        var invalidLine = MakeLineAt(10, 60, "000000000185");
+
+        var matches = PiiDetector.Detect([validLine, invalidLine], new Size(800, 200));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("INN", match.Category);
+        Assert.Equal("000000000184", match.Sample);
+    }
+
+    [Fact]
+    public void Detect_FindsRussianDocumentsFinancialsAndFreeTextNames()
+    {
+        var lines = new[]
+        {
+            MakeLineAt(10, 20, "123-456-789", "01"),
+            MakeLineAt(10, 60, "4512", "654321"),
+            MakeLineAt(10, 100, "40817810099910004312"),
+            MakeLineAt(10, 140, "77:01:0004012:1234"),
+            MakeLineAt(10, 180, "А123ВС777"),
+            MakeLineAt(10, 220, "Морозова", "А.В."),
+            MakeLineAt(10, 260, "Перезвоните", "@qa_tester", "10.123456, 20.654321")
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1000, 400));
+
+        Assert.Contains(matches, m => m.Category == "SNILS");
+        Assert.Contains(matches, m => m.Category == "Document" && m.Sample.Contains("4512"));
+        Assert.Contains(matches, m => m.Category == "Bank Account");
+        Assert.Contains(matches, m => m.Category == "Document" && m.Sample == "77:01:0004012:1234");
+        Assert.Contains(matches, m => m.Category == "Vehicle");
+        Assert.Contains(matches, m => m.Category == "Name" && m.Sample.Contains("Морозова"));
+        Assert.Contains(matches, m => m.Category == "Handle" && m.Sample == "@qa_tester");
+        Assert.Contains(matches, m => m.Category == "Location");
+    }
+
+    [Fact]
+    public void Detect_FindsMultiColumnFormValuesBelowSensitiveLabels()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Тип профиля*"), (260, "Фамилия*"), (500, "Имя*")),
+            MakeRowCells(48, (20, "Базовый тариф"), (260, "Орлов"), (500, "Иван")),
+            MakeRowCells(100, (20, "Дата рождения"), (260, "Серия документа*"), (500, "Номер документа*")),
+            MakeRowCells(128, (20, "15.04.1991"), (260, "4501"), (500, "654321"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(900, 300));
+
+        Assert.Contains(matches, m => m.Sample == "Орлов");
+        Assert.Contains(matches, m => m.Sample == "Иван");
+        Assert.Contains(matches, m => m.Sample == "15.04.1991");
+        Assert.Contains(matches, m => m.Sample == "4501");
+        Assert.Contains(matches, m => m.Sample == "654321");
+        Assert.DoesNotContain(matches, m => m.Sample == "Базовый тариф");
+    }
+
+    [Fact]
+    public void Detect_FindsSensitiveTableColumnsAndLeavesNonSensitiveColumns()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Тип"), (140, "Номер карты"), (360, "Expire Date"), (520, "CSC2"), (640, "Результат")),
+            MakeRowCells(56, (20, "VISA"), (140, "4111111111111111"), (360, "12/2030"), (520, "123"), (640, "Success")),
+            MakeRowCells(92, (20, "JCB"), (140, "300000000000004"), (360, "12/2030"), (520, "123"), (640, "Success"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(900, 300));
+
+        Assert.Contains(matches, m => m.Sample == "4111111111111111");
+        Assert.Contains(matches, m => m.Sample == "300000000000004");
+        Assert.Equal(2, matches.Count(m => m.Sample == "12/2030"));
+        Assert.Equal(2, matches.Count(m => m.Sample == "123"));
+        Assert.DoesNotContain(matches, m => m.Sample is "VISA" or "JCB" or "Success");
+    }
+
+    [Fact]
+    public void SetAutoBlurRegionsEnabled_TogglesOnlyPiiLabeledRegions()
+    {
+        var doc = new AnnotationDocument();
+        doc.AddBlurRegion(new Rectangle(0, 0, 50, 20), label: null);
+        doc.AddBlurRegion(new Rectangle(60, 0, 50, 20), label: "Email");
+        doc.AddBlurRegion(new Rectangle(120, 0, 50, 20), label: "Phone");
+
+        Assert.Equal(2, doc.AutoBlurRegionCount);
+        Assert.Equal(2, doc.EnabledAutoBlurRegionCount);
+        Assert.Equal(3, doc.EnabledBlurRegionCount);
+
+        bool changed = doc.SetAutoBlurRegionsEnabled(false);
+
+        Assert.True(changed);
+        Assert.Equal(0, doc.EnabledAutoBlurRegionCount);
+        Assert.Equal(1, doc.EnabledBlurRegionCount);
+    }
+
+    [Fact]
+    public void Detect_FindsGlobalPiiCompactSnilsAndExtendedSecrets()
+    {
+        var lines = new[]
+        {
+            MakeLineAt(10, 20, "001001001", "12"),
+            MakeLineAt(10, 60, "SSN", "123-45-6789"),
+            MakeLineAt(10, 100, "DE89", "3704", "0044", "0532", "0130", "00"),
+            MakeLineAt(10, 140, "KZ86125KZT5004100100"),
+            MakeLineAt(10, 180, "QQ", "12", "34", "56", "C"),
+            MakeLineAt(10, 220, "DATABASE_URL=postgres://admin:SuperSecret99@db.local:5432/app"),
+            MakeLineAt(10, 260, "BOT=123456789:AAHfiqksKZ8WmR2zSjiQ7_v4TMAKdiHm9T0")
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1200, 400));
+
+        Assert.Contains(matches, m => m.Category == "SNILS" && m.Sample == "001001001 12");
+        Assert.Contains(matches, m => m.Category == "SSN" && m.Sample == "123-45-6789");
+        Assert.Equal(2, matches.Count(m => m.Category == "IBAN"));
+        Assert.Contains(matches, m => m.Category == "Document" && m.Sample == "QQ 12 34 56 C");
+        Assert.Contains(matches, m => m.Category == "Secret" && m.Sample == "admin:SuperSecret99");
+        Assert.Contains(matches, m => m.Category == "Token" && m.Sample.StartsWith("123456789:"));
+    }
+
+    [Fact]
+    public void Detect_HandlesOcrAsteriskArtifactsHomoglyphsAndSkipsConsentCheckbox()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Фамилия•"), (260, "Имя'"), (500, "Kлиент")),
+            MakeRowCells(48, (20, "Орлов"), (260, "Иван"), (500, "Волкова")),
+            MakeRowCells(110, (20, "Мобильный телефон"), (260, "Телефон"), (500, "Электронный адрес")),
+            MakeRowCells(138, (20, "+79990001122"), (260, "+79990001122"), (500, "qa.user@example.com")),
+            MakeRowCells(168, (20, "Согласие на рассылку"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(900, 300));
+
+        Assert.Contains(matches, m => m.Sample == "Орлов");
+        Assert.Contains(matches, m => m.Sample == "Иван");
+        Assert.Contains(matches, m => m.Sample == "Волкова");
+        Assert.DoesNotContain(matches, m => m.Sample.Contains("Согласие"));
+    }
+
+    [Fact]
+    public void Detect_MatchesPartiallyOccludedExpireDateTableHeader()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Тип"), (180, "Expire Da"), (360, "Результат")),
+            MakeRowCells(56, (20, "VISA"), (180, "12/2030"), (360, "Success"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 200));
+
+        Assert.Contains(matches, m => m.Sample == "12/2030");
+        Assert.DoesNotContain(matches, m => m.Sample is "VISA" or "Success");
+    }
+
+    [Fact]
+    public void Detect_MergesTwoLineWrappedTableHeadersAndSkipsCheckboxGlyphConsent()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Тип"), (180, "Держатель"), (360, "Expire"), (520, "Результат")),
+            MakeRowCells(38, (180, "карты"), (360, "Date")),
+            MakeRowCells(72, (20, "VISA"), (180, "JOHN DOE"), (360, "12/2030"), (520, "Success")),
+            MakeRowCells(104, (20, "MasterCard"), (180, "JANE SMITH"), (360, "08/2029"), (520, "Success")),
+            MakeRowCells(160, (20, "Номер докумеита*")),
+            MakeRowCells(188, (20, "654321")),
+            MakeRowCells(230, (20, "Мобильный телефон")),
+            MakeRowCells(258, (20, "☑ Согласие на рассылку"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(800, 320));
+
+        Assert.Contains(matches, m => m.Sample == "JOHN DOE");
+        Assert.Contains(matches, m => m.Sample == "JANE SMITH");
+        Assert.Contains(matches, m => m.Sample == "12/2030");
+        Assert.Contains(matches, m => m.Sample == "08/2029");
+        Assert.Contains(matches, m => m.Sample == "654321");
+        Assert.DoesNotContain(matches, m => m.Sample is "Date" or "карты" or "VISA" or "Success");
+        Assert.DoesNotContain(matches, m => m.Sample.Contains("Согласие"));
+    }
+
+    [Fact]
+    public void Detect_FindsEnvVarPrefixedSecretsAndSpacedConnectionStrings()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(10, (10, "OPENAI_API_KEY=sk-proj-AbCdEfGhIjKlMnOpQr1234")),
+            MakeRowCells(40, (10, "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE")),
+            MakeRowCells(70, (10, "GITHUB_TOKEN=ghp_1234567890abcdefghij1234")),
+            MakeRowCells(100, (10, "TELEGRAM_BOT=123456789:AAHfiqksKZ8WmR2zSjiQ7_v4TMAKd1Hm9T0")),
+            MakeRowCells(130, (10, "DATABASE_URL=postgres : / / app_admin:SuperSecretPass99@192.168.10.45:5432/prod_db"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1000, 200));
+
+        Assert.Contains(matches, m => m.Sample.Contains("sk-proj-"));
+        Assert.Contains(matches, m => m.Sample.Contains("AKIAIOSFODNN7EXAMPLE"));
+        Assert.Contains(matches, m => m.Sample.Contains("ghp_1234567890"));
+        Assert.Contains(matches, m => m.Sample.Contains("123456789:AAHfiqks"));
+        Assert.Contains(matches, m => m.Sample.Contains("SuperSecretPass99"));
+    }
+
+    [Fact]
+    public void Detect_FindsFullPlusPhoneAndSkipsMixedScriptLabelsAndSiblingTableHeaders()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Мобильный телефон")),
+            MakeRowCells(48, (20, "+79990001122")),
+            MakeRowCells(90, (20, "SSN"), (260, "IBAN")),
+            MakeRowCells(116, (20, "123-45-6789"), (260, "DE89 3704 0044 0532 0130 00")),
+            MakeRowCells(150, (20, "National lnsureace"), (260, "РНопе Number")),
+            MakeRowCells(176, (20, "QQ 12 34 56 C"), (260, "+1 (202) 555-0142")),
+            MakeRowCells(220, (20, "Type"), (120, "Cardholder"), (280, "CSC2"), (380, "Result")),
+            MakeRowCells(252, (20, "VISA"), (120, "JOHN"), (280, "123"), (380, "Success")),
+            // Simulate second OCR language pass returning wider "JOHN DOE" on the same cell
+            new OcrLineBox("JOHN DOE", [
+                new OcrWordBox("JOHN", new Rectangle(120, 252, 42, 18)),
+                new OcrWordBox("DOE", new Rectangle(166, 252, 36, 18))
+            ])
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(600, 320));
+
+        Assert.Contains(matches, m => m.Sample == "+79990001122");
+        Assert.Contains(matches, m => m.Sample == "QQ 12 34 56 C");
+        Assert.Contains(matches, m => m.Sample == "123");
+        var johnDoeMatch = Assert.Single(matches, m => m.Sample == "JOHN DOE");
+        Assert.True(johnDoeMatch.Bounds.Right >= 200);
+        Assert.DoesNotContain(matches, m => m.Sample.Contains("lnsureace", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(matches, m => m.Sample.Contains("Number", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(matches, m => m.Sample == "Result");
+    }
+
+    [Fact]
+    public void Detect_DoesNotBlurAdjacentTableHeaderWhenColumnHasNoRows()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Type"), (140, "Cardholder"), (280, "CSC2"), (380, "Result"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(500, 100));
+
+        Assert.DoesNotContain(matches, m => m.Sample == "Result");
+    }
+
+    [Fact]
+    public void Detect_FindsSpaceSeparatedSecretKeyNamesAndSpacedMacAddresses()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(10, (10, "OPENAI API KEY=sk-proj-AbCdEfGhIjKlMnOpQr1234")),
+            MakeRowCells(40, (10, "GITHUB TOKEN=ghp_1234567890abcdefghij1234")),
+            MakeRowCells(70, (10, "TELEGRAM BOT=123456789:AAHfiqksKZ8WmR2zSjiQ7_v4TMAKd1Hm9T0")),
+            MakeRowCells(100, (10, "DATABASE URL=postgres://app_admin:SuperSecretPass99@192.168.10.45:5432/prod_db")),
+            MakeRowCells(130, (10, "X-Client-Mac: 00:1A:2B:3C:4D: 5E"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1000, 200));
+
+        Assert.Contains(matches, m => m.Sample.Contains("sk-proj-"));
+        Assert.Contains(matches, m => m.Sample.Contains("ghp_1234567890"));
+        Assert.Contains(matches, m => m.Sample.Contains("123456789:AAHfiqks"));
+        Assert.Contains(matches, m => m.Sample.Contains("SuperSecretPass99"));
+        Assert.Contains(matches, m => m.Category == "MAC");
+    }
+
+    [Fact]
+    public void Detect_FindsCyrillicHomoglyphSecretKeyAndClippedConnectionString()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(10, (10, "AWS ACCESS КЕУ ID=AKIAIOSFODNN7EXAMPLE")),
+            MakeRowCells(40, (10, "tgres : / / app_admin : SuperSecretPass99@192.168.10.45"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(1000, 120));
+
+        Assert.Contains(matches, m => m.Sample.Contains("AKIAIOSFODNN7EXAMPLE"));
+        Assert.Contains(matches, m => m.Sample.Contains("SuperSecretPass99"));
+    }
+
+    [Theory]
+    [InlineData("sk-9a8b............c4d2")]
+    [InlineData("sk-proj-Ab12…9fXz")]
+    [InlineData("sk-••••••••1234")]
+    [InlineData("sk-........c4d2")]
+    [InlineData("ghp_12ab****89ef")]
+    [InlineData("sk-ant-api03-ab12........9f0e")]
+    [InlineData("AKIAIOSF........")]
+    public void Detect_FindsPartiallyMaskedPrefixedApiKeys(string key)
+    {
+        var line = MakeLineAt(10, 20, key);
+
+        var matches = PiiDetector.Detect([line], new Size(1000, 120));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal(key, match.Sample);
+    }
+
+    [Fact]
+    public void Detect_MaskedApiKeyStopsBeforeFollowingWord()
+    {
+        const string key = "sk-9a8bc1........";
+        var line = MakeLineAt(10, 20, key, "after");
+
+        var matches = PiiDetector.Detect([line], new Size(1000, 120));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal(key, match.Sample);
+        Assert.True(match.Bounds.Right <= line.Words[1].Bounds.Left);
+    }
+
+    [Theory]
+    [InlineData("Вставьте ваш ключ (sk-...)")]
+    [InlineData("Format: sk-*** or ghp_...")]
+    [InlineData("sk-proj-...")]
+    [InlineData("sk-ant-api03-...")]
+    public void Detect_IgnoresDocumentationPlaceholdersForPrefixedApiKeys(string text)
+    {
+        var line = MakeLineAt(10, 20, text.Split(' '));
+
+        var matches = PiiDetector.Detect([line], new Size(1000, 120));
+
+        Assert.DoesNotContain(matches, m => m.Category == "API Key");
+    }
+
+    [Theory]
+    [InlineData("Ключ API (?)", "••••••••••••••••")]
+    [InlineData("Ключ \u0410\u0420I ?", "hidden-value-two")]
+    [InlineData("API-ключ*", "hidden-value-three")]
+    public void Detect_FindsFormValueBelowHybridCredentialLabels(string label, string value)
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, label)),
+            MakeRowCells(48, (20, value))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 160));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal(value, match.Sample);
+    }
+
+    [Theory]
+    [InlineData("Ключ API (i)")]
+    [InlineData("Ключ API ?")]
+    [InlineData("Ключ API ⓘ")]
+    [InlineData("Ключ API ℹ")]
+    [InlineData("Ключ API ❓")]
+    public void Detect_StripsTrailingHelpIconsFromHybridCredentialLabels(string label)
+    {
+        const string maskedValue = "••••••••••••••••";
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, label)),
+            MakeRowCells(48, (20, maskedValue))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 160));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal(maskedValue, match.Sample);
+    }
+
+    [Theory]
+    [InlineData("Ключ API", "API Key")]
+    [InlineData("API ключ", "API Key")]
+    [InlineData("API-ключ", "API Key")]
+    [InlineData("Ключ доступа", "Secret")]
+    [InlineData("Токен доступа", "Token")]
+    [InlineData("Приватный ключ", "Secret")]
+    [InlineData("Client Secret", "Secret")]
+    [InlineData("Secret Key", "Secret")]
+    [InlineData("Auth Token", "Token")]
+    [InlineData("Bearer Token", "Token")]
+    public void Detect_MatchesRussianAndEnglishCredentialLabels(string label, string expectedCategory)
+    {
+        const string value = "hidden-label-value";
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, label)),
+            MakeRowCells(48, (20, value))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 160));
+
+        var match = Assert.Single(matches);
+        Assert.Equal(expectedCategory, match.Category);
+        Assert.Equal(value, match.Sample);
+    }
+
+    [Theory]
+    [InlineData("Ключ API: hidden-inline-value")]
+    [InlineData("Ключ API (?): hidden-inline-value")]
+    [InlineData("Ключ \u0410\u0420I: hidden-inline-value")]
+    [InlineData("API-ключ*: hidden-inline-value")]
+    public void Detect_FindsInlineValuesUnderHybridCredentialLabels(string text)
+    {
+        var line = MakeRowCells(20, (20, text));
+
+        var matches = PiiDetector.Detect([line], new Size(700, 160));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal("hidden-inline-value", match.Sample);
+    }
+
+    [Theory]
+    [InlineData("sk-ant-api03-AbCdEfGhIjKlMnOpQr1234")]
+    [InlineData("sk-ant-AbCdEfGhIjKlMnOpQr1234")]
+    public void Detect_FindsFullAnthropicPrefixedApiKeys(string key)
+    {
+        var line = MakeLineAt(10, 20, key);
+
+        var matches = PiiDetector.Detect([line], new Size(1000, 120));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal(key, match.Sample);
+    }
+
+    [Theory]
+    [InlineData("sk-proj-••••••••1234")]
+    [InlineData("sk-live-****1234")]
+    [InlineData("sk-test-…1234")]
+    [InlineData("pk_live_••••••••1234")]
+    [InlineData("pk_test_........1234")]
+    [InlineData("gho_12ab****89ef")]
+    [InlineData("github_pat_12ab****89ef")]
+    [InlineData("AIzaSyAB12****89ef")]
+    [InlineData("AKIA12ab****89ef")]
+    [InlineData("xoxb-12ab****89ef")]
+    [InlineData("glpat-12ab****89ef")]
+    [InlineData("npm_12ab****89ef")]
+    [InlineData("pypi-12ab****89ef")]
+    [InlineData("hf_12ab****89ef")]
+    [InlineData("shpat_12ab****89ef")]
+    public void Detect_FindsPartiallyMaskedKeysForEverySupportedPrefix(string key)
+    {
+        var line = MakeLineAt(10, 20, key);
+
+        var matches = PiiDetector.Detect([line], new Size(1000, 120));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal(key, match.Sample);
+    }
+}

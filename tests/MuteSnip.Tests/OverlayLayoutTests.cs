@@ -1,0 +1,242 @@
+using System.Windows;
+using MuteSnip.Annotations;
+using MuteSnip.Overlay;
+using MuteSnip.Privacy;
+using DrawingRectangle = System.Drawing.Rectangle;
+
+namespace MuteSnip.Tests;
+
+public class OverlayLayoutTests
+{
+    [Fact]
+    public void ComputeFooterPreviewRect_MidScreenSelection_PlacesBelowSelection()
+    {
+        var selection = new Rect(200, 150, 600, 320);
+        var monitor = new Rect(0, 0, 1920, 1032);
+        var window = new Rect(0, 0, 1920, 1080);
+
+        var footer = OverlayWindow.ComputeFooterPreviewRect(selection, monitor, window, footerHeight: 42);
+
+        Assert.Equal(200, footer.Left);
+        Assert.Equal(470, footer.Top);
+        Assert.Equal(600, footer.Width);
+        Assert.Equal(42, footer.Height);
+    }
+
+    [Fact]
+    public void ComputeFooterPreviewRect_NearBottomSelection_ClampsInsideMonitorWorkArea()
+    {
+        var selection = new Rect(300, 700, 500, 325);
+        var monitor = new Rect(0, 0, 1920, 1032);
+        var window = new Rect(0, 0, 1920, 1080);
+
+        var footer = OverlayWindow.ComputeFooterPreviewRect(selection, monitor, window, footerHeight: 42);
+
+        Assert.True(footer.Bottom <= monitor.Bottom);
+        Assert.True(footer.Top >= monitor.Top);
+        Assert.Equal(983, footer.Top);
+        Assert.Equal(300, footer.Left);
+        Assert.Equal(500, footer.Width);
+    }
+
+    [Fact]
+    public void ComputeFooterPreviewRect_FullscreenSingleMonitor_PlacesVisibleAtBottomOfWorkArea()
+    {
+        var selection = new Rect(0, 0, 1920, 1080);
+        var monitor = new Rect(0, 0, 1920, 1032);
+        var window = new Rect(0, 0, 1920, 1080);
+
+        var footer = OverlayWindow.ComputeFooterPreviewRect(selection, monitor, window, footerHeight: 44);
+
+        Assert.Equal(0, footer.Left);
+        Assert.Equal(1920, footer.Width);
+        Assert.Equal(988, footer.Top);
+        Assert.Equal(1032, footer.Bottom);
+    }
+
+    [Fact]
+    public void ComputeFooterPreviewRect_FullscreenMultiMonitor_ClampsToActiveMonitorBounds()
+    {
+        // Virtual screen spans two monitors: left monitor [-1920..0], primary [0..1920]
+        var selection = new Rect(0, 0, 3840, 1080);
+        var activeMonitor = new Rect(1920, 0, 1920, 1032);
+        var window = new Rect(0, 0, 3840, 1080);
+
+        var footer = OverlayWindow.ComputeFooterPreviewRect(selection, activeMonitor, window, footerHeight: 42);
+
+        Assert.Equal(1920, footer.Left);
+        Assert.Equal(1920, footer.Width);
+        Assert.Equal(990, footer.Top);
+        Assert.Equal(1032, footer.Bottom);
+        Assert.True(activeMonitor.Contains(footer));
+    }
+
+    [Fact]
+    public void ComputeToolbarPosition_NearBottomWithFooter_ShiftsToolbarAboveSelectionAndAvoidsFooter()
+    {
+        var selection = new Rect(300, 700, 500, 325);
+        var monitor = new Rect(0, 0, 1920, 1032);
+        var window = new Rect(0, 0, 1920, 1080);
+        const double toolbarWidth = 640;
+        const double toolbarHeight = 42;
+
+        var footerRect = OverlayWindow.ComputeFooterPreviewRect(selection, monitor, window, footerHeight: 42);
+        var toolbarPos = OverlayWindow.ComputeToolbarPosition(selection, monitor, toolbarWidth, toolbarHeight, footerRect);
+        var toolbarRect = new Rect(toolbarPos.X, toolbarPos.Y, toolbarWidth, toolbarHeight);
+
+        Assert.True(footerRect.Bottom <= monitor.Bottom);
+        Assert.True(toolbarRect.Bottom <= selection.Top);
+        Assert.False(toolbarRect.IntersectsWith(footerRect));
+        Assert.True(monitor.Contains(toolbarRect));
+    }
+
+    [Fact]
+    public void ComputeToolbarPosition_MidScreen_PlacesBelowFooterOrSelection()
+    {
+        var selection = new Rect(200, 150, 600, 320);
+        var monitor = new Rect(0, 0, 1920, 1032);
+        var window = new Rect(0, 0, 1920, 1080);
+        const double toolbarWidth = 640;
+        const double toolbarHeight = 42;
+
+        var footerRect = OverlayWindow.ComputeFooterPreviewRect(selection, monitor, window, footerHeight: 42);
+        var withFooterPos = OverlayWindow.ComputeToolbarPosition(selection, monitor, toolbarWidth, toolbarHeight, footerRect);
+        var withFooterRect = new Rect(withFooterPos.X, withFooterPos.Y, toolbarWidth, toolbarHeight);
+
+        Assert.Equal(footerRect.Bottom + 10, withFooterPos.Y);
+        Assert.False(withFooterRect.IntersectsWith(footerRect));
+
+        var withoutFooterPos = OverlayWindow.ComputeToolbarPosition(selection, monitor, toolbarWidth, toolbarHeight, null);
+        Assert.Equal(selection.Bottom + 10, withoutFooterPos.Y);
+    }
+
+    [Fact]
+    public void ComputeToolbarPosition_FullscreenWithFooter_DocksTopCenterWithoutOverlappingFooter()
+    {
+        var selection = new Rect(0, 0, 1920, 1080);
+        var monitor = new Rect(0, 0, 1920, 1032);
+        var window = new Rect(0, 0, 1920, 1080);
+        const double toolbarWidth = 640;
+        const double toolbarHeight = 42;
+
+        var footerRect = OverlayWindow.ComputeFooterPreviewRect(selection, monitor, window, footerHeight: 44);
+        var toolbarPos = OverlayWindow.ComputeToolbarPosition(selection, monitor, toolbarWidth, toolbarHeight, footerRect);
+        var toolbarRect = new Rect(toolbarPos.X, toolbarPos.Y, toolbarWidth, toolbarHeight);
+
+        Assert.Equal(monitor.Bottom, footerRect.Bottom);
+        Assert.Equal(monitor.Top + 14, toolbarPos.Y);
+        Assert.True(monitor.Contains(toolbarRect));
+        Assert.False(toolbarRect.IntersectsWith(footerRect));
+    }
+
+    [Fact]
+    public void AutoBlurRescanAfterResize_FormatsStarBadgeAndMergesWithoutDuplicates()
+    {
+        var doc = new AnnotationDocument();
+        var leftHalfMatches = new[]
+        {
+            MakePiiMatch(20, 60, 140, 22, "API Key"),
+            MakePiiMatch(20, 140, 140, 22, "Token")
+        };
+
+        int firstAdded = OverlayWindow.MergeDetectedPiiRegions(doc, leftHalfMatches, strength: 12);
+
+        Assert.Equal(2, firstAdded);
+        Assert.Equal(2, doc.AutoBlurRegionCount);
+        Assert.Equal(
+            "PII: 2",
+            OverlayWindow.FormatAutoBlurButtonText(
+                isScanning: false,
+                needsRescan: false,
+                hasScanned: true,
+                piiTotal: doc.AutoBlurRegionCount,
+                piiEnabled: doc.EnabledAutoBlurRegionCount));
+
+        // Selection expands to the left/top by (-100, -20): annotations shift inside the new selection.
+        doc.OffsetAll(100, 20);
+
+        Assert.Equal(
+            "PII: 2*",
+            OverlayWindow.FormatAutoBlurButtonText(
+                isScanning: false,
+                needsRescan: true,
+                hasScanned: true,
+                piiTotal: doc.AutoBlurRegionCount,
+                piiEnabled: doc.EnabledAutoBlurRegionCount));
+        Assert.Equal(
+            "PII*",
+            OverlayWindow.FormatAutoBlurButtonText(
+                isScanning: false,
+                needsRescan: true,
+                hasScanned: false,
+                piiTotal: 0,
+                piiEnabled: 0));
+
+        var rescannedMatches = new[]
+        {
+            MakePiiMatch(122, 82, 140, 22, "API Key"),
+            MakePiiMatch(118, 158, 140, 22, "Token"),
+            MakePiiMatch(320, 80, 140, 22, "API Key"),
+            MakePiiMatch(320, 160, 140, 22, "Token")
+        };
+
+        int rescanAdded = OverlayWindow.MergeDetectedPiiRegions(doc, rescannedMatches, strength: 12);
+
+        Assert.Equal(2, rescanAdded);
+        Assert.Equal(4, doc.AutoBlurRegionCount);
+        Assert.Equal(
+            "PII: 4",
+            OverlayWindow.FormatAutoBlurButtonText(
+                isScanning: false,
+                needsRescan: false,
+                hasScanned: true,
+                piiTotal: doc.AutoBlurRegionCount,
+                piiEnabled: doc.EnabledAutoBlurRegionCount));
+    }
+
+    [Fact]
+    public void MergeDetectedPiiRegions_PartialOverlapBelowThresholdIsAddedAndReenablesBlur()
+    {
+        var doc = new AnnotationDocument();
+        doc.AddBlurRegion(new DrawingRectangle(100, 100, 200, 40), strength: 12);
+        doc.IsBlurEnabled = false;
+
+        var partiallyOverlapping = new[]
+        {
+            MakePiiMatch(200, 100, 200, 40, "Secret")
+        };
+
+        Assert.False(OverlayWindow.HasOverlappingBlurRegion(doc.BlurRegions, partiallyOverlapping[0].Bounds));
+
+        int added = OverlayWindow.MergeDetectedPiiRegions(doc, partiallyOverlapping, strength: 12);
+
+        Assert.Equal(1, added);
+        Assert.Equal(2, doc.BlurRegionCount);
+        Assert.True(doc.IsBlurEnabled);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, 0, 0, "Scan...")]
+    [InlineData(false, true, false, 0, 0, "PII*")]
+    [InlineData(false, true, true, 3, 3, "PII: 3*")]
+    [InlineData(false, false, true, 3, 3, "PII: 3")]
+    [InlineData(false, false, true, 3, 1, "PII: 1/3")]
+    [InlineData(false, false, true, 3, 0, "PII OFF (3)")]
+    [InlineData(false, false, true, 0, 0, "PII: 0")]
+    [InlineData(false, false, false, 0, 0, "PII")]
+    public void FormatAutoBlurButtonText_CoversAllStates(
+        bool isScanning,
+        bool needsRescan,
+        bool hasScanned,
+        int piiTotal,
+        int piiEnabled,
+        string expected)
+    {
+        Assert.Equal(
+            expected,
+            OverlayWindow.FormatAutoBlurButtonText(isScanning, needsRescan, hasScanned, piiTotal, piiEnabled));
+    }
+
+    private static PiiMatch MakePiiMatch(int x, int y, int width, int height, string category) =>
+        new(category, "sample", new DrawingRectangle(x, y, width, height));
+}

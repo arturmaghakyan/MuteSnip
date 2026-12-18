@@ -1,0 +1,1966 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using MuteSnip.Annotations;
+using MuteSnip.Capture;
+using MuteSnip.Context;
+using MuteSnip.Export;
+using MuteSnip.Privacy;
+using DrawingColor = System.Drawing.Color;
+using DrawingPoint = System.Drawing.Point;
+using DrawingRectangle = System.Drawing.Rectangle;
+using WpfBrush = System.Windows.Media.Brush;
+using WpfBrushes = System.Windows.Media.Brushes;
+using WpfColor = System.Windows.Media.Color;
+using WpfPoint = System.Windows.Point;
+using WpfRectangle = System.Windows.Shapes.Rectangle;
+
+namespace MuteSnip.Overlay;
+
+public enum OverlayAction
+{
+    Cancel,
+    Copy,
+    Save
+}
+
+public partial class OverlayWindow : Window
+{
+    private const int SWP_SHOWWINDOW = 0x0040;
+    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+
+    public static readonly DependencyProperty HintTextProperty =
+        DependencyProperty.RegisterAttached(
+            "HintText",
+            typeof(string),
+            typeof(OverlayWindow),
+            new PropertyMetadata(null));
+
+    public static string? GetHintText(DependencyObject obj) => (string?)obj.GetValue(HintTextProperty);
+    public static void SetHintText(DependencyObject obj, string? value) => obj.SetValue(HintTextProperty, value);
+
+    private readonly CapturedScreen _capturedScreen;
+    private readonly AnnotationDocument _annotations = new();
+    private readonly WindowsOcrService _ocrService = new();
+    private QaContext _context;
+    private bool _includeContextFooter;
+    private bool _isScanningPii;
+    private bool _hasScannedPii;
+    private bool _needsPiiRescan;
+    private DispatcherTimer? _mdFeedbackTimer;
+
+    private WpfPoint _startPoint;
+    private bool _isSelecting;
+
+    private bool _isAnnotating;
+    private bool _isDrawing;
+    private bool _isEditingText;
+    private DrawingPoint _pendingTextPhysicalPoint;
+    private bool _isDraggingToolbar;
+    private bool _hasUserMovedToolbar;
+    private bool _isToolbarFaded;
+    private string? _activeResizeHandle;
+    private Rect _resizeStartUiRect;
+    private WpfPoint _toolbarDragOffset;
+    private WpfPoint _drawStartLocal;
+    private Rect _selectionUiRect;
+    private DrawingRectangle _selectionPhysicalRect;
+    private Bitmap? _baseCroppedBitmap;
+
+    private AnnotationTool _activeTool = AnnotationTool.Rectangle;
+    private DrawingColor _activeColor = DrawingColor.FromArgb(239, 68, 68); // #EF4444
+    private StrokeSize _strokeSize = StrokeSize.Medium;
+
+    public OverlayAction Action { get; private set; } = OverlayAction.Cancel;
+    public Bitmap? CroppedResult { get; private set; }
+    public bool IncludeContextFooter => _includeContextFooter;
+    public bool UseSolidRedaction => _annotations.RedactionStyle == RedactionStyle.Solid;
+    public string AnnotationSizeCode => _strokeSize switch
+    {
+        StrokeSize.Small => "S",
+        StrokeSize.Large => "L",
+        _ => "M"
+    };
+    public QaContext CapturedContext => _context;
+
+    public OverlayWindow(
+        CapturedScreen capturedScreen,
+        QaContext context,
+        bool includeContextFooter = false,
+        bool useSolidRedaction = false,
+        string annotationSize = "M")
+    {
+        InitializeComponent();
+        _capturedScreen = capturedScreen;
+        _context = context;
+        _includeContextFooter = includeContextFooter;
+        _annotations.RedactionStyle = useSolidRedaction ? RedactionStyle.Solid : RedactionStyle.Mosaic;
+        _strokeSize = annotationSize switch
+        {
+            "S" => StrokeSize.Small,
+            "L" => StrokeSize.Large,
+            _ => StrokeSize.Medium
+        };
+
+        BackgroundImage.Source = ScreenshotExporter.ToBitmapSource(_capturedScreen.Image);
+        SourceInitialized += OnSourceInitialized;
+        Loaded += OnLoaded;
+        Closed += OnClosed;
+
+        UpdateToolbarState();
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var b = _capturedScreen.PhysicalBounds;
+
+        SetWindowPos(hwnd, HWND_TOPMOST, b.Left, b.Top, b.Width, b.Height, SWP_SHOWWINDOW);
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        UpdateDimCutout(Rect.Empty);
+        Activate();
+        Focus();
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        _mdFeedbackTimer?.Stop();
+        _mdFeedbackTimer = null;
+        _baseCroppedBitmap?.Dispose();
+        _baseCroppedBitmap = null;
+    }
+
+    private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (_isEditingText)
+        {
+            return;
+        }
+
+        var modifiers = Keyboard.Modifiers;
+
+        if (e.Key == Key.Escape)
+        {
+            Cancel();
+            e.Handled = true;
+            return;
+        }
+
+        if (!_isAnnotating)
+        {
+            if (e.Key == Key.Enter)
+            {
+                EnterAnnotationMode(new Rect(0, 0, ActualWidth, ActualHeight));
+                e.Handled = true;
+            }
+            return;
+        }
+
+        // Annotation mode shortcuts
+        if (modifiers == ModifierKeys.Control)
+        {
+            switch (e.Key)
+            {
+                case Key.Z:
+                    PerformUndo();
+                    e.Handled = true;
+                    break;
+                case Key.C:
+                    CompleteWithAction(OverlayAction.Copy);
+                    e.Handled = true;
+                    break;
+                case Key.S:
+                    CompleteWithAction(OverlayAction.Save);
+                    e.Handled = true;
+                    break;
+            }
+            return;
+        }
+
+        if (modifiers == ModifierKeys.None)
+        {
+            switch (e.Key)
+            {
+                case Key.Enter:
+                    CompleteWithAction(OverlayAction.Copy);
+                    e.Handled = true;
+                    break;
+                case Key.D1:
+                case Key.R:
+                    SelectTool(AnnotationTool.Rectangle);
+                    e.Handled = true;
+                    break;
+                case Key.D2:
+                case Key.A:
+                    SelectTool(AnnotationTool.Arrow);
+                    e.Handled = true;
+                    break;
+                case Key.D3:
+                case Key.N:
+                    SelectTool(AnnotationTool.StepBadge);
+                    e.Handled = true;
+                    break;
+                case Key.D4:
+                case Key.B:
+                    SelectTool(AnnotationTool.Blur);
+                    e.Handled = true;
+                    break;
+                case Key.D5:
+                case Key.L:
+                    SelectTool(AnnotationTool.Highlighter);
+                    e.Handled = true;
+                    break;
+                case Key.D6:
+                case Key.T:
+                    SelectTool(AnnotationTool.Text);
+                    e.Handled = true;
+                    break;
+                case Key.H:
+                    ToggleAllBlur();
+                    e.Handled = true;
+                    break;
+                case Key.F:
+                    ToggleFooter();
+                    e.Handled = true;
+                    break;
+                case Key.M:
+                    CopyMarkdownToClipboard();
+                    e.Handled = true;
+                    break;
+                case Key.P:
+                    HandleAutoBlurAction();
+                    e.Handled = true;
+                    break;
+                case Key.X:
+                    ToggleRedactionStyle();
+                    e.Handled = true;
+                    break;
+                case Key.S:
+                    CycleAnnotationSize();
+                    e.Handled = true;
+                    break;
+            }
+        }
+    }
+
+    private void Window_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isAnnotating)
+        {
+            Cancel();
+            return;
+        }
+
+        if (_activeResizeHandle is not null)
+        {
+            CancelActiveResize();
+            return;
+        }
+
+        if (_isDrawing)
+        {
+            _isDrawing = false;
+            LiveDrawCanvas.Children.Clear();
+            if (IsMouseCaptured)
+            {
+                ReleaseMouseCapture();
+            }
+            SetToolbarFaded(false);
+        }
+    }
+
+    private void EditorToolbar_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+    }
+
+    private void EditorToolbar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        HideToolbarTooltip();
+        _isDraggingToolbar = true;
+        _hasUserMovedToolbar = true;
+        var pos = e.GetPosition(RootGrid);
+        double currentLeft = Canvas.GetLeft(EditorToolbar);
+        double currentTop = Canvas.GetTop(EditorToolbar);
+        if (double.IsNaN(currentLeft)) currentLeft = 0;
+        if (double.IsNaN(currentTop)) currentTop = 0;
+
+        _toolbarDragOffset = new WpfPoint(pos.X - currentLeft, pos.Y - currentTop);
+        EditorToolbar.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void EditorToolbar_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_isDraggingToolbar)
+        {
+            UpdateToolbarTooltip(e.GetPosition(EditorToolbar));
+            return;
+        }
+
+        var pos = e.GetPosition(RootGrid);
+        double toolbarWidth = EditorToolbar.ActualWidth;
+        double toolbarHeight = EditorToolbar.ActualHeight;
+
+        var monitorBounds = GetMonitorWorkAreaUiRectAtUiPoint(pos);
+        const double margin = 6;
+
+        double maxLeft = Math.Max(monitorBounds.Left + margin, monitorBounds.Right - toolbarWidth - margin);
+        double maxTop = Math.Max(monitorBounds.Top + margin, monitorBounds.Bottom - toolbarHeight - margin);
+
+        double newLeft = Math.Clamp(pos.X - _toolbarDragOffset.X, monitorBounds.Left + margin, maxLeft);
+        double newTop = Math.Clamp(pos.Y - _toolbarDragOffset.Y, monitorBounds.Top + margin, maxTop);
+
+        Canvas.SetLeft(EditorToolbar, newLeft);
+        Canvas.SetTop(EditorToolbar, newTop);
+        e.Handled = true;
+    }
+
+    private void EditorToolbar_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        HideToolbarTooltip();
+    }
+
+    private void UpdateToolbarTooltip(WpfPoint toolbarLocalPos)
+    {
+        FrameworkElement[] targets =
+        [
+            ToolbarDragHandle,
+            RectToolButton,
+            ArrowToolButton,
+            StepToolButton,
+            BlurToolButton,
+            HighlighterToolButton,
+            TextToolButton,
+            ColorRedButton,
+            ColorAmberButton,
+            ColorGreenButton,
+            ColorBlueButton,
+            SizeToggleButton,
+            AutoBlurButton,
+            RedactionStyleButton,
+            ToggleBlurButton,
+            ToggleFooterButton,
+            CopyMarkdownButton,
+            UndoButton,
+            CopyButton,
+            SaveButton,
+            CancelButton
+        ];
+
+        FrameworkElement? hovered = null;
+        Rect hoveredRect = Rect.Empty;
+
+        foreach (var target in targets)
+        {
+            if (target.Visibility != Visibility.Visible || target.ActualWidth <= 0 || target.ActualHeight <= 0)
+            {
+                continue;
+            }
+
+            var origin = target.TranslatePoint(new WpfPoint(0, 0), EditorToolbar);
+            var rect = new Rect(origin.X, origin.Y, target.ActualWidth, target.ActualHeight);
+            if (rect.Contains(toolbarLocalPos))
+            {
+                hovered = target;
+                hoveredRect = rect;
+                break;
+            }
+        }
+
+        if (hovered is null)
+        {
+            HideToolbarTooltip();
+            return;
+        }
+
+        string? rawTip = hovered == UndoButton && !UndoButton.IsEnabled
+            ? "Undo (Ctrl+Z) — Nothing to undo yet"
+            : GetHintText(hovered);
+
+        if (string.IsNullOrWhiteSpace(rawTip))
+        {
+            HideToolbarTooltip();
+            return;
+        }
+
+        string[] parts = rawTip.Split("\n\n", 2, StringSplitOptions.None);
+        ToolbarTooltipTitle.Text = parts[0];
+        if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+        {
+            ToolbarTooltipDetail.Text = parts[1];
+            ToolbarTooltipDetail.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ToolbarTooltipDetail.Text = string.Empty;
+            ToolbarTooltipDetail.Visibility = Visibility.Collapsed;
+        }
+
+        ToolbarTooltipPill.Visibility = Visibility.Visible;
+        ToolbarTooltipPill.Measure(new System.Windows.Size(420, double.PositiveInfinity));
+        double pillWidth = ToolbarTooltipPill.DesiredSize.Width > 0 ? ToolbarTooltipPill.DesiredSize.Width : ToolbarTooltipPill.ActualWidth;
+        double pillHeight = ToolbarTooltipPill.DesiredSize.Height > 0 ? ToolbarTooltipPill.DesiredSize.Height : ToolbarTooltipPill.ActualHeight;
+
+        double toolbarLeft = Canvas.GetLeft(EditorToolbar);
+        double toolbarTop = Canvas.GetTop(EditorToolbar);
+        if (double.IsNaN(toolbarLeft)) toolbarLeft = 0;
+        if (double.IsNaN(toolbarTop)) toolbarTop = 0;
+
+        double targetCenterX = toolbarLeft + hoveredRect.Left + hoveredRect.Width * 0.5;
+        var monitor = GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(targetCenterX, toolbarTop + EditorToolbar.ActualHeight * 0.5));
+        const double margin = 6;
+
+        double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - pillWidth - margin);
+        double left = Math.Clamp(targetCenterX - pillWidth * 0.5, monitor.Left + margin, maxLeft);
+
+        double preferredTop = toolbarTop - pillHeight - 8;
+        double top = preferredTop >= monitor.Top + margin
+            ? preferredTop
+            : Math.Min(monitor.Bottom - pillHeight - margin, toolbarTop + EditorToolbar.ActualHeight + 8);
+
+        Canvas.SetLeft(ToolbarTooltipPill, left);
+        Canvas.SetTop(ToolbarTooltipPill, Math.Max(monitor.Top + margin, top));
+    }
+
+    private void HideToolbarTooltip()
+    {
+        if (ToolbarTooltipPill.Visibility != Visibility.Collapsed)
+        {
+            ToolbarTooltipPill.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void EditorToolbar_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isDraggingToolbar)
+        {
+            return;
+        }
+
+        _isDraggingToolbar = false;
+        if (EditorToolbar.IsMouseCaptured)
+        {
+            EditorToolbar.ReleaseMouseCapture();
+        }
+        e.Handled = true;
+    }
+
+    private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (EditorToolbar.IsMouseOver || InlineTextEditor.IsMouseOver)
+        {
+            return;
+        }
+
+        if (_isEditingText)
+        {
+            CommitInlineText();
+        }
+
+        var pos = e.GetPosition(RootGrid);
+
+        if (!_isAnnotating)
+        {
+            _startPoint = pos;
+            _isSelecting = true;
+            HintBanner.Visibility = Visibility.Collapsed;
+            CaptureMouse();
+            UpdateSelection(_startPoint);
+            return;
+        }
+
+        // Annotation mode: only start drawing inside selection rect
+        if (!_selectionUiRect.Contains(pos))
+        {
+            return;
+        }
+
+        var localPoint = ClampToSelectionLocal(pos);
+
+        if (_activeTool == AnnotationTool.StepBadge)
+        {
+            var physicalPoint = MapLocalUiToPhysicalPoint(localPoint);
+            float radius = GetStepBadgeRadius(GetDpiScale());
+            _annotations.AddStepBadge(physicalPoint, _activeColor, radius);
+            RefreshPreview();
+            return;
+        }
+
+        if (_activeTool == AnnotationTool.Text)
+        {
+            BeginInlineTextEdit(pos, localPoint);
+            return;
+        }
+
+        _drawStartLocal = localPoint;
+        _isDrawing = true;
+        SetToolbarFaded(true);
+        CaptureMouse();
+        RenderLiveDraft(localPoint);
+    }
+
+    private void ResizeHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isAnnotating || sender is not FrameworkElement { Tag: string handle })
+        {
+            return;
+        }
+
+        _activeResizeHandle = handle;
+        _resizeStartUiRect = _selectionUiRect;
+        PreviewImage.Visibility = Visibility.Collapsed;
+        BlurIndicatorCanvas.Visibility = Visibility.Collapsed;
+        LiveDrawCanvas.Visibility = Visibility.Collapsed;
+        SetToolbarFaded(true);
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void Window_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        var pos = e.GetPosition(RootGrid);
+
+        if (_isSelecting)
+        {
+            UpdateSelection(pos);
+            return;
+        }
+
+        if (_activeResizeHandle is not null)
+        {
+            ApplyLiveSelectionResize(pos);
+            return;
+        }
+
+        if (_isDrawing)
+        {
+            RenderLiveDraft(ClampToSelectionLocal(pos));
+        }
+    }
+
+    private void Window_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_isSelecting)
+        {
+            _isSelecting = false;
+            ReleaseMouseCapture();
+
+            var endPoint = e.GetPosition(RootGrid);
+            var uiRect = MakeRect(_startPoint, endPoint);
+            var physicalRect = MapToPhysicalRect(uiRect);
+
+            if (physicalRect.Width < 5 || physicalRect.Height < 5)
+            {
+                Cancel();
+                return;
+            }
+
+            EnterAnnotationMode(uiRect);
+            return;
+        }
+
+        if (_activeResizeHandle is not null)
+        {
+            _activeResizeHandle = null;
+            if (IsMouseCaptured)
+            {
+                ReleaseMouseCapture();
+            }
+            SetToolbarFaded(false);
+            CommitSelectionResize();
+            return;
+        }
+
+        if (_isDrawing)
+        {
+            _isDrawing = false;
+            if (IsMouseCaptured)
+            {
+                ReleaseMouseCapture();
+            }
+            SetToolbarFaded(false);
+            LiveDrawCanvas.Children.Clear();
+
+            var endLocal = ClampToSelectionLocal(e.GetPosition(RootGrid));
+            CommitDraft(_drawStartLocal, endLocal);
+        }
+    }
+
+    private void ApplyLiveSelectionResize(WpfPoint pos)
+    {
+        const double minSize = 20;
+        double left = _selectionUiRect.Left;
+        double top = _selectionUiRect.Top;
+        double right = _selectionUiRect.Right;
+        double bottom = _selectionUiRect.Bottom;
+
+        double clampedX = Math.Clamp(pos.X, 0, ActualWidth);
+        double clampedY = Math.Clamp(pos.Y, 0, ActualHeight);
+
+        switch (_activeResizeHandle)
+        {
+            case "NW":
+                left = Math.Min(clampedX, right - minSize);
+                top = Math.Min(clampedY, bottom - minSize);
+                break;
+            case "N":
+                top = Math.Min(clampedY, bottom - minSize);
+                break;
+            case "NE":
+                right = Math.Max(clampedX, left + minSize);
+                top = Math.Min(clampedY, bottom - minSize);
+                break;
+            case "E":
+                right = Math.Max(clampedX, left + minSize);
+                break;
+            case "SE":
+                right = Math.Max(clampedX, left + minSize);
+                bottom = Math.Max(clampedY, top + minSize);
+                break;
+            case "S":
+                bottom = Math.Max(clampedY, top + minSize);
+                break;
+            case "SW":
+                left = Math.Min(clampedX, right - minSize);
+                bottom = Math.Max(clampedY, top + minSize);
+                break;
+            case "W":
+                left = Math.Min(clampedX, right - minSize);
+                break;
+        }
+
+        _selectionUiRect = new Rect(left, top, Math.Max(minSize, right - left), Math.Max(minSize, bottom - top));
+        var phys = MapToPhysicalRect(_selectionUiRect);
+        UpdateSelectionVisuals(_selectionUiRect, phys);
+        UpdateResizeHandles(_selectionUiRect);
+        UpdateFooterPreview();
+    }
+
+    private void CancelActiveResize()
+    {
+        _activeResizeHandle = null;
+        if (IsMouseCaptured)
+        {
+            ReleaseMouseCapture();
+        }
+        SetToolbarFaded(false);
+
+        _selectionUiRect = _resizeStartUiRect;
+        UpdateSelectionVisuals(_selectionUiRect, _selectionPhysicalRect);
+        UpdateResizeHandles(_selectionUiRect);
+        PreviewImage.Visibility = Visibility.Visible;
+        PositionLocalCanvas(BlurIndicatorCanvas, _selectionUiRect);
+        PositionLocalCanvas(LiveDrawCanvas, _selectionUiRect);
+        RefreshPreview();
+        UpdateFooterPreview();
+    }
+
+    protected override void OnLostMouseCapture(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+
+        if (_isDrawing)
+        {
+            _isDrawing = false;
+            LiveDrawCanvas.Children.Clear();
+            SetToolbarFaded(false);
+        }
+
+        if (_activeResizeHandle is not null)
+        {
+            CancelActiveResize();
+        }
+    }
+
+    private void CommitSelectionResize()
+    {
+        var newPhysicalRect = MapToPhysicalRect(_selectionUiRect);
+        if (newPhysicalRect.Width < 5 || newPhysicalRect.Height < 5)
+        {
+            return;
+        }
+
+        int dx = _selectionPhysicalRect.Left - newPhysicalRect.Left;
+        int dy = _selectionPhysicalRect.Top - newPhysicalRect.Top;
+        _annotations.OffsetAll(dx, dy);
+
+        _selectionPhysicalRect = newPhysicalRect;
+        if (_hasScannedPii)
+        {
+            _needsPiiRescan = true;
+        }
+        _baseCroppedBitmap?.Dispose();
+        _baseCroppedBitmap = _capturedScreen.Image.Clone(_selectionPhysicalRect, _capturedScreen.Image.PixelFormat);
+        _context = _context.WithSelectionSize(_selectionPhysicalRect.Width, _selectionPhysicalRect.Height);
+
+        Canvas.SetLeft(PreviewImage, _selectionUiRect.Left);
+        Canvas.SetTop(PreviewImage, _selectionUiRect.Top);
+        PreviewImage.Width = _selectionUiRect.Width;
+        PreviewImage.Height = _selectionUiRect.Height;
+        PreviewImage.Visibility = Visibility.Visible;
+
+        PositionLocalCanvas(BlurIndicatorCanvas, _selectionUiRect);
+        PositionLocalCanvas(LiveDrawCanvas, _selectionUiRect);
+        UpdateResizeHandles(_selectionUiRect);
+        RefreshPreview();
+        UpdateFooterPreview();
+
+        if (!_hasUserMovedToolbar)
+        {
+            PositionToolbar(_selectionUiRect);
+        }
+        else
+        {
+            ClampToolbarToMonitor();
+        }
+    }
+
+    private void UpdateResizeHandles(Rect uiRect)
+    {
+        ResizeHandlesCanvas.Visibility = Visibility.Visible;
+        const double half = 5.0;
+
+        double midX = uiRect.Left + uiRect.Width * 0.5;
+        double midY = uiRect.Top + uiRect.Height * 0.5;
+
+        PositionHandle(HandleNW, uiRect.Left - half, uiRect.Top - half);
+        PositionHandle(HandleN, midX - half, uiRect.Top - half);
+        PositionHandle(HandleNE, uiRect.Right - half, uiRect.Top - half);
+        PositionHandle(HandleE, uiRect.Right - half, midY - half);
+        PositionHandle(HandleSE, uiRect.Right - half, uiRect.Bottom - half);
+        PositionHandle(HandleS, midX - half, uiRect.Bottom - half);
+        PositionHandle(HandleSW, uiRect.Left - half, uiRect.Bottom - half);
+        PositionHandle(HandleW, uiRect.Left - half, midY - half);
+    }
+
+    private static void PositionHandle(FrameworkElement handle, double left, double top)
+    {
+        Canvas.SetLeft(handle, left);
+        Canvas.SetTop(handle, top);
+    }
+
+    private void EnterAnnotationMode(Rect uiRect)
+    {
+        _selectionUiRect = uiRect;
+        _selectionPhysicalRect = MapToPhysicalRect(uiRect);
+
+        if (_selectionPhysicalRect.Width < 1 || _selectionPhysicalRect.Height < 1)
+        {
+            Cancel();
+            return;
+        }
+
+        HintBanner.Visibility = Visibility.Collapsed;
+        UpdateSelectionVisuals(uiRect, _selectionPhysicalRect);
+
+        _baseCroppedBitmap?.Dispose();
+        _baseCroppedBitmap = _capturedScreen.Image.Clone(_selectionPhysicalRect, _capturedScreen.Image.PixelFormat);
+        _context = _context.WithSelectionSize(_selectionPhysicalRect.Width, _selectionPhysicalRect.Height);
+
+        Canvas.SetLeft(PreviewImage, uiRect.Left);
+        Canvas.SetTop(PreviewImage, uiRect.Top);
+        PreviewImage.Width = uiRect.Width;
+        PreviewImage.Height = uiRect.Height;
+        PreviewImage.Visibility = Visibility.Visible;
+
+        PositionLocalCanvas(BlurIndicatorCanvas, uiRect);
+        PositionLocalCanvas(LiveDrawCanvas, uiRect);
+        UpdateResizeHandles(uiRect);
+
+        _isAnnotating = true;
+        RefreshPreview();
+        UpdateFooterPreview();
+        ResetToolbarFadeImmediate();
+        EditorToolbar.Visibility = Visibility.Visible;
+        UpdateToolbarState();
+        EditorToolbar.UpdateLayout();
+        PositionToolbar(uiRect);
+    }
+
+    private void UpdateFooterPreview()
+    {
+        if (!_isAnnotating || !_includeContextFooter)
+        {
+            FooterPreviewBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var (primaryLine, secondaryLine) = ContextFormatter.FormatFooterLines(_context);
+        FooterPreviewPrimaryText.Text = primaryLine;
+        FooterPreviewSecondaryText.Text = secondaryLine ?? string.Empty;
+        FooterPreviewSecondaryText.Visibility = string.IsNullOrWhiteSpace(secondaryLine)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+
+        var monitor = GetActiveMonitorWorkAreaUiRect(_selectionPhysicalRect);
+        var windowRect = new Rect(0, 0, Math.Max(1, ActualWidth), Math.Max(1, ActualHeight));
+        double maxAvailWidth = Math.Max(1, Math.Min(monitor.Width, windowRect.Width));
+        double measureWidth = Math.Clamp(_selectionUiRect.Width, 1, maxAvailWidth);
+
+        FooterPreviewBar.Width = measureWidth;
+        FooterPreviewBar.Visibility = Visibility.Visible;
+        FooterPreviewBar.Measure(new System.Windows.Size(measureWidth, double.PositiveInfinity));
+        FooterPreviewBar.UpdateLayout();
+
+        double footerHeight = FooterPreviewBar.DesiredSize.Height > 0
+            ? FooterPreviewBar.DesiredSize.Height
+            : (FooterPreviewBar.ActualHeight > 0 ? FooterPreviewBar.ActualHeight : 42);
+
+        var footerRect = ComputeFooterPreviewRect(_selectionUiRect, monitor, windowRect, footerHeight);
+        FooterPreviewBar.Width = footerRect.Width;
+        Canvas.SetLeft(FooterPreviewBar, footerRect.Left);
+        Canvas.SetTop(FooterPreviewBar, footerRect.Top);
+        OverlayCanvas.InvalidateArrange();
+    }
+
+    internal static Rect ComputeFooterPreviewRect(
+        Rect selectionUiRect,
+        Rect monitorUiRect,
+        Rect windowUiRect,
+        double footerHeight)
+    {
+        double clampedHeight = Math.Max(1, footerHeight);
+        double maxAvailWidth = Math.Max(1, Math.Min(monitorUiRect.Width, windowUiRect.Width));
+        double width = Math.Clamp(selectionUiRect.Width, 1, maxAvailWidth);
+
+        double minLeft = Math.Max(monitorUiRect.Left, windowUiRect.Left);
+        double maxRight = Math.Min(monitorUiRect.Right, windowUiRect.Right);
+        double maxLeft = Math.Max(minLeft, maxRight - width);
+        double left = Math.Clamp(selectionUiRect.Left, minLeft, maxLeft);
+
+        double minTop = Math.Max(monitorUiRect.Top, windowUiRect.Top);
+        double maxBottom = Math.Min(monitorUiRect.Bottom, windowUiRect.Bottom);
+        double maxTop = Math.Max(minTop, maxBottom - clampedHeight);
+        double preferredTop = selectionUiRect.Bottom + clampedHeight <= maxBottom
+            ? selectionUiRect.Bottom
+            : selectionUiRect.Bottom - clampedHeight;
+        double top = Math.Clamp(preferredTop, minTop, maxTop);
+
+        return new Rect(left, top, width, clampedHeight);
+    }
+
+    private static void PositionLocalCanvas(Canvas canvas, Rect uiRect)
+    {
+        Canvas.SetLeft(canvas, uiRect.Left);
+        Canvas.SetTop(canvas, uiRect.Top);
+        canvas.Width = uiRect.Width;
+        canvas.Height = uiRect.Height;
+        canvas.Visibility = Visibility.Visible;
+    }
+
+    private void PositionToolbar(Rect uiRect)
+    {
+        EditorToolbar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
+        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+
+        var monitor = GetActiveMonitorWorkAreaUiRect(_selectionPhysicalRect);
+        Rect? footerRect = null;
+        if (FooterPreviewBar.Visibility == Visibility.Visible)
+        {
+            double footerTop = Canvas.GetTop(FooterPreviewBar);
+            double footerHeight = Math.Max(FooterPreviewBar.ActualHeight, FooterPreviewBar.DesiredSize.Height);
+            if (footerHeight <= 0)
+            {
+                footerHeight = 42;
+            }
+
+            if (!double.IsNaN(footerTop))
+            {
+                double footerLeft = Canvas.GetLeft(FooterPreviewBar);
+                if (double.IsNaN(footerLeft))
+                {
+                    footerLeft = uiRect.Left;
+                }
+
+                double footerWidth = Math.Max(FooterPreviewBar.ActualWidth, FooterPreviewBar.Width);
+                if (double.IsNaN(footerWidth) || footerWidth <= 0)
+                {
+                    footerWidth = uiRect.Width;
+                }
+
+                footerRect = new Rect(footerLeft, footerTop, footerWidth, footerHeight);
+            }
+        }
+
+        var toolbarPos = ComputeToolbarPosition(uiRect, monitor, toolbarWidth, toolbarHeight, footerRect);
+        Canvas.SetLeft(EditorToolbar, toolbarPos.X);
+        Canvas.SetTop(EditorToolbar, toolbarPos.Y);
+    }
+
+    internal static WpfPoint ComputeToolbarPosition(
+        Rect selectionUiRect,
+        Rect monitorUiRect,
+        double toolbarWidth,
+        double toolbarHeight,
+        Rect? footerUiRect)
+    {
+        const double margin = 10;
+
+        double maxLeft = Math.Max(monitorUiRect.Left + margin, monitorUiRect.Right - toolbarWidth - margin);
+        double maxTop = Math.Max(monitorUiRect.Top + margin, monitorUiRect.Bottom - toolbarHeight - margin);
+
+        double left = Math.Clamp(selectionUiRect.Right - toolbarWidth, monitorUiRect.Left + margin, maxLeft);
+
+        double selectionBottom = footerUiRect.HasValue
+            ? Math.Max(selectionUiRect.Bottom, footerUiRect.Value.Bottom)
+            : selectionUiRect.Bottom;
+
+        double top;
+        if (selectionBottom + margin + toolbarHeight <= monitorUiRect.Bottom - margin)
+        {
+            // Preferred: below selection (and footer preview if visible)
+            top = selectionBottom + margin;
+        }
+        else if (selectionUiRect.Top - margin - toolbarHeight >= monitorUiRect.Top + margin)
+        {
+            // Fallback 1: above selection
+            top = selectionUiRect.Top - margin - toolbarHeight;
+        }
+        else
+        {
+            // Fallback 2 (full-screen / tall selection): dock cleanly at top-center of active monitor
+            left = Math.Clamp(monitorUiRect.Left + (monitorUiRect.Width - toolbarWidth) * 0.5, monitorUiRect.Left + margin, maxLeft);
+            top = monitorUiRect.Top + 14;
+        }
+
+        top = Math.Clamp(top, monitorUiRect.Top + margin, maxTop);
+        return new WpfPoint(left, top);
+    }
+
+    private void ClampToolbarToMonitor()
+    {
+        if (EditorToolbar.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        EditorToolbar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
+        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+
+        double currentLeft = Canvas.GetLeft(EditorToolbar);
+        double currentTop = Canvas.GetTop(EditorToolbar);
+        if (double.IsNaN(currentLeft) || double.IsNaN(currentTop))
+        {
+            PositionToolbar(_selectionUiRect);
+            return;
+        }
+
+        var monitor = GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(currentLeft + toolbarWidth * 0.5, currentTop + toolbarHeight * 0.5));
+        const double margin = 6;
+        double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - toolbarWidth - margin);
+        double maxTop = Math.Max(monitor.Top + margin, monitor.Bottom - toolbarHeight - margin);
+
+        Canvas.SetLeft(EditorToolbar, Math.Clamp(currentLeft, monitor.Left + margin, maxLeft));
+        Canvas.SetTop(EditorToolbar, Math.Clamp(currentTop, monitor.Top + margin, maxTop));
+    }
+
+    private Rect GetActiveMonitorWorkAreaUiRect(DrawingRectangle selectionPhysicalRect)
+    {
+        int centerPhysX = _capturedScreen.PhysicalBounds.Left + selectionPhysicalRect.Left + selectionPhysicalRect.Width / 2;
+        int centerPhysY = _capturedScreen.PhysicalBounds.Top + selectionPhysicalRect.Top + selectionPhysicalRect.Height / 2;
+        var (monitorBounds, workArea) = GetMonitorAreasPhysicalRect(centerPhysX, centerPhysY);
+
+        if ((selectionPhysicalRect.Width > monitorBounds.Width || selectionPhysicalRect.Height > monitorBounds.Height)
+            && GetPhysicalCursorPos(out var cursorPt))
+        {
+            (_, workArea) = GetMonitorAreasPhysicalRect(cursorPt.x, cursorPt.y);
+        }
+
+        return MapPhysicalScreenBoundsToUi(workArea);
+    }
+
+    private Rect GetMonitorWorkAreaUiRectAtUiPoint(WpfPoint uiPoint)
+    {
+        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        int physX = _capturedScreen.PhysicalBounds.Left + (int)Math.Round(uiPoint.X * scaleX);
+        int physY = _capturedScreen.PhysicalBounds.Top + (int)Math.Round(uiPoint.Y * scaleY);
+        var (_, workArea) = GetMonitorAreasPhysicalRect(physX, physY);
+        return MapPhysicalScreenBoundsToUi(workArea);
+    }
+
+    private static (DrawingRectangle MonitorBounds, DrawingRectangle WorkArea) GetMonitorAreasPhysicalRect(int physX, int physY)
+    {
+        var pt = new POINT { x = physX, y = physY };
+        IntPtr hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if (hMonitor != IntPtr.Zero)
+        {
+            var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfo(hMonitor, ref info))
+            {
+                var mon = DrawingRectangle.FromLTRB(
+                    info.rcMonitor.Left,
+                    info.rcMonitor.Top,
+                    info.rcMonitor.Right,
+                    info.rcMonitor.Bottom);
+                var work = DrawingRectangle.FromLTRB(
+                    info.rcWork.Left,
+                    info.rcWork.Top,
+                    info.rcWork.Right,
+                    info.rcWork.Bottom);
+                return (mon, work);
+            }
+        }
+
+        var screen = System.Windows.Forms.Screen.FromPoint(new DrawingPoint(physX, physY));
+        return (screen.Bounds, screen.WorkingArea);
+    }
+
+    private Rect MapPhysicalScreenBoundsToUi(DrawingRectangle physicalArea)
+    {
+        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+
+        double left = (physicalArea.Left - _capturedScreen.PhysicalBounds.Left) / scaleX;
+        double top = (physicalArea.Top - _capturedScreen.PhysicalBounds.Top) / scaleY;
+        double width = physicalArea.Width / scaleX;
+        double height = physicalArea.Height / scaleY;
+
+        return new Rect(left, top, Math.Max(1, width), Math.Max(1, height));
+    }
+
+    private void CommitDraft(WpfPoint startLocal, WpfPoint endLocal)
+    {
+        var pStart = MapLocalUiToPhysicalPoint(startLocal);
+        var pEnd = MapLocalUiToPhysicalPoint(endLocal);
+        double uiDistance = double.Hypot(endLocal.X - startLocal.X, endLocal.Y - startLocal.Y);
+        double scale = GetDpiScale();
+
+        switch (_activeTool)
+        {
+            case AnnotationTool.Rectangle:
+            {
+                var rect = MakeDrawingRect(pStart, pEnd);
+                if (rect.Width >= 4 && rect.Height >= 4)
+                {
+                    _annotations.AddRectangle(rect, _activeColor, GetRectangleThickness(scale));
+                    RefreshPreview();
+                }
+                break;
+            }
+            case AnnotationTool.Arrow:
+            {
+                if (uiDistance >= 6)
+                {
+                    _annotations.AddArrow(pStart, pEnd, _activeColor, GetArrowThickness(scale));
+                    RefreshPreview();
+                }
+                break;
+            }
+            case AnnotationTool.Blur:
+            {
+                if (uiDistance < 5)
+                {
+                    // Clicking an existing blur region toggles that individual region on/off
+                    var hit = _annotations.FindTopmostBlurRegionAt(pStart);
+                    if (hit is not null)
+                    {
+                        _annotations.ToggleBlurRegion(hit.Id);
+                        RefreshPreview();
+                    }
+                    return;
+                }
+
+                var rect = MakeDrawingRect(pStart, pEnd);
+                if (rect.Width >= 4 && rect.Height >= 4)
+                {
+                    int strength = Math.Max(8, (int)Math.Round(12.0 * scale));
+                    _annotations.AddBlurRegion(rect, strength);
+                    RefreshPreview();
+                }
+                break;
+            }
+            case AnnotationTool.Highlighter:
+            {
+                var rect = MakeDrawingRect(pStart, pEnd);
+                if (rect.Width >= 4 && rect.Height >= 4)
+                {
+                    _annotations.AddHighlight(rect, _activeColor);
+                    RefreshPreview();
+                }
+                break;
+            }
+        }
+    }
+
+    private void RenderLiveDraft(WpfPoint currentLocal)
+    {
+        LiveDrawCanvas.Children.Clear();
+        var strokeBrush = new SolidColorBrush(ToWpfColor(_activeColor));
+
+        switch (_activeTool)
+        {
+            case AnnotationTool.Rectangle:
+            {
+                var r = MakeRect(_drawStartLocal, currentLocal);
+                var rectShape = new WpfRectangle
+                {
+                    Width = r.Width,
+                    Height = r.Height,
+                    Stroke = strokeBrush,
+                    StrokeThickness = GetRectangleThickness(1.0)
+                };
+                Canvas.SetLeft(rectShape, r.Left);
+                Canvas.SetTop(rectShape, r.Top);
+                LiveDrawCanvas.Children.Add(rectShape);
+                break;
+            }
+            case AnnotationTool.Blur:
+            {
+                var r = MakeRect(_drawStartLocal, currentLocal);
+                var rectShape = new WpfRectangle
+                {
+                    Width = r.Width,
+                    Height = r.Height,
+                    Stroke = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248)),
+                    StrokeThickness = 1.5,
+                    StrokeDashArray = [4, 3],
+                    Fill = new SolidColorBrush(WpfColor.FromArgb(65, 56, 189, 248))
+                };
+                Canvas.SetLeft(rectShape, r.Left);
+                Canvas.SetTop(rectShape, r.Top);
+                LiveDrawCanvas.Children.Add(rectShape);
+                break;
+            }
+            case AnnotationTool.Arrow:
+            {
+                var line = new Line
+                {
+                    X1 = _drawStartLocal.X,
+                    Y1 = _drawStartLocal.Y,
+                    X2 = currentLocal.X,
+                    Y2 = currentLocal.Y,
+                    Stroke = strokeBrush,
+                    StrokeThickness = GetArrowThickness(1.0),
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Triangle
+                };
+                LiveDrawCanvas.Children.Add(line);
+                break;
+            }
+            case AnnotationTool.Highlighter:
+            {
+                var r = MakeRect(_drawStartLocal, currentLocal);
+                var rectShape = new WpfRectangle
+                {
+                    Width = r.Width,
+                    Height = r.Height,
+                    Fill = new SolidColorBrush(WpfColor.FromArgb(105, _activeColor.R, _activeColor.G, _activeColor.B))
+                };
+                Canvas.SetLeft(rectShape, r.Left);
+                Canvas.SetTop(rectShape, r.Top);
+                LiveDrawCanvas.Children.Add(rectShape);
+                break;
+            }
+        }
+    }
+
+    private void RefreshPreview()
+    {
+        if (_baseCroppedBitmap is null)
+        {
+            return;
+        }
+
+        using var rendered = AnnotationRenderer.Render(_baseCroppedBitmap, _annotations);
+        PreviewImage.Source = ScreenshotExporter.ToBitmapSource(rendered);
+
+        RefreshBlurIndicators();
+        UpdateToolbarState();
+    }
+
+    private void RefreshBlurIndicators()
+    {
+        BlurIndicatorCanvas.Children.Clear();
+
+        if (_selectionPhysicalRect.Width <= 0 || _selectionPhysicalRect.Height <= 0)
+        {
+            return;
+        }
+
+        double invScaleX = _selectionUiRect.Width / _selectionPhysicalRect.Width;
+        double invScaleY = _selectionUiRect.Height / _selectionPhysicalRect.Height;
+
+        foreach (var blur in _annotations.BlurRegions)
+        {
+            bool effectiveEnabled = _annotations.IsBlurEnabled && blur.IsEnabled;
+            if (effectiveEnabled)
+            {
+                continue;
+            }
+
+            var outline = new WpfRectangle
+            {
+                Width = Math.Max(2, blur.Bounds.Width * invScaleX),
+                Height = Math.Max(2, blur.Bounds.Height * invScaleY),
+                Stroke = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11)),
+                StrokeThickness = 1.5,
+                StrokeDashArray = [4, 3],
+                Fill = new SolidColorBrush(WpfColor.FromArgb(35, 245, 158, 11))
+            };
+            Canvas.SetLeft(outline, blur.Bounds.X * invScaleX);
+            Canvas.SetTop(outline, blur.Bounds.Y * invScaleY);
+            BlurIndicatorCanvas.Children.Add(outline);
+        }
+    }
+
+    private void UpdateToolbarState()
+    {
+        var activeBg = new SolidColorBrush(WpfColor.FromRgb(51, 65, 85));
+        var activeBorder = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248));
+
+        SetToolButtonActive(RectToolButton, _activeTool == AnnotationTool.Rectangle, activeBg, activeBorder);
+        SetToolButtonActive(ArrowToolButton, _activeTool == AnnotationTool.Arrow, activeBg, activeBorder);
+        SetToolButtonActive(StepToolButton, _activeTool == AnnotationTool.StepBadge, activeBg, activeBorder);
+        SetToolButtonActive(BlurToolButton, _activeTool == AnnotationTool.Blur, activeBg, activeBorder);
+        SetToolButtonActive(HighlighterToolButton, _activeTool == AnnotationTool.Highlighter, activeBg, activeBorder);
+        SetToolButtonActive(TextToolButton, _activeTool == AnnotationTool.Text, activeBg, activeBorder);
+
+        StepToolNumberText.Text = _annotations.NextStepNumber.ToString();
+        UndoButton.IsEnabled = _annotations.CanUndo;
+        SizeToggleText.Text = AnnotationSizeCode;
+
+        if (_annotations.RedactionStyle == RedactionStyle.Solid)
+        {
+            RedactionStyleText.Text = "Solid";
+            RedactionStyleButton.Background = activeBg;
+            RedactionStyleButton.BorderBrush = activeBorder;
+            RedactionStyleButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(248, 250, 252));
+        }
+        else
+        {
+            RedactionStyleText.Text = "Mosaic";
+            RedactionStyleButton.Background = WpfBrushes.Transparent;
+            RedactionStyleButton.BorderBrush = WpfBrushes.Transparent;
+            RedactionStyleButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+        }
+
+        int blurTotal = _annotations.BlurRegionCount;
+        string countSuffix = blurTotal > 0 ? $" {_annotations.EnabledBlurRegionCount}/{blurTotal}" : string.Empty;
+        if (_annotations.IsBlurEnabled)
+        {
+            ToggleBlurText.Text = $"Blur{countSuffix}";
+            ToggleBlurButton.BorderBrush = blurTotal > 0 ? activeBorder : WpfBrushes.Transparent;
+            ToggleBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+        }
+        else
+        {
+            ToggleBlurText.Text = $"Blur OFF{countSuffix}";
+            ToggleBlurButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
+            ToggleBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36));
+        }
+
+        if (_isScanningPii)
+        {
+            AutoBlurText.Text = FormatAutoBlurButtonText(
+                isScanning: true,
+                _needsPiiRescan,
+                _hasScannedPii,
+                _annotations.AutoBlurRegionCount,
+                _annotations.EnabledAutoBlurRegionCount);
+            AutoBlurButton.IsEnabled = false;
+        }
+        else
+        {
+            AutoBlurButton.IsEnabled = true;
+            int piiTotal = _annotations.AutoBlurRegionCount;
+            int piiEnabled = _annotations.EnabledAutoBlurRegionCount;
+            AutoBlurText.Text = FormatAutoBlurButtonText(
+                isScanning: false,
+                _needsPiiRescan,
+                _hasScannedPii,
+                piiTotal,
+                piiEnabled);
+
+            if (_needsPiiRescan)
+            {
+                AutoBlurButton.BorderBrush = activeBorder;
+                AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
+                SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Selection resized; click to re-scan");
+            }
+            else if (piiTotal > 0)
+            {
+                if (piiEnabled > 0)
+                {
+                    AutoBlurButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(34, 197, 94));
+                    AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
+                    SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Hide auto-detected PII blur regions");
+                }
+                else
+                {
+                    AutoBlurButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
+                    AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36));
+                    SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Show auto-detected PII blur regions");
+                }
+            }
+            else if (_hasScannedPii)
+            {
+                AutoBlurButton.BorderBrush = WpfBrushes.Transparent;
+                AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+                SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Nothing found; click to re-scan");
+            }
+            else
+            {
+                AutoBlurButton.BorderBrush = WpfBrushes.Transparent;
+                AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+                SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Detect & blur sensitive data locally via OCR");
+            }
+        }
+
+        string contextSummary = ContextFormatter.FormatTooltipSummary(_context);
+        ToggleFooterText.Text = "Footer";
+        if (_includeContextFooter)
+        {
+            ToggleFooterButton.Background = activeBg;
+            ToggleFooterButton.BorderBrush = activeBorder;
+            ToggleFooterButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(248, 250, 252));
+        }
+        else
+        {
+            ToggleFooterButton.Background = WpfBrushes.Transparent;
+            ToggleFooterButton.BorderBrush = WpfBrushes.Transparent;
+            ToggleFooterButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+        }
+
+        SetHintText(ToggleFooterButton, $"QA Footer (F) — Append OS, app & sanitized URL bar\n\n{contextSummary}");
+        SetHintText(CopyMarkdownButton, $"Copy Markdown (M) — Copy environment block for bug reports\n\n{contextSummary}");
+
+        UpdateColorSwatchSelection(ColorRedButton, "#EF4444");
+        UpdateColorSwatchSelection(ColorAmberButton, "#F59E0B");
+        UpdateColorSwatchSelection(ColorGreenButton, "#22C55E");
+        UpdateColorSwatchSelection(ColorBlueButton, "#38BDF8");
+    }
+
+    internal static string FormatAutoBlurButtonText(
+        bool isScanning,
+        bool needsRescan,
+        bool hasScanned,
+        int piiTotal,
+        int piiEnabled)
+    {
+        if (isScanning)
+        {
+            return "Scan...";
+        }
+
+        if (needsRescan)
+        {
+            return piiTotal > 0 ? $"PII: {piiTotal}*" : "PII*";
+        }
+
+        if (piiTotal > 0)
+        {
+            if (piiEnabled > 0)
+            {
+                return piiEnabled == piiTotal
+                    ? $"PII: {piiTotal}"
+                    : $"PII: {piiEnabled}/{piiTotal}";
+            }
+
+            return $"PII OFF ({piiTotal})";
+        }
+
+        return hasScanned ? "PII: 0" : "PII";
+    }
+
+    private static void SetToolButtonActive(
+        System.Windows.Controls.Button button,
+        bool isActive,
+        WpfBrush activeBg,
+        WpfBrush activeBorder)
+    {
+        button.Background = isActive ? activeBg : WpfBrushes.Transparent;
+        button.BorderBrush = isActive ? activeBorder : WpfBrushes.Transparent;
+    }
+
+    private void UpdateColorSwatchSelection(System.Windows.Controls.Button button, string hex)
+    {
+        var c = ColorTranslator.FromHtml(hex);
+        bool isSelected = c.R == _activeColor.R && c.G == _activeColor.G && c.B == _activeColor.B;
+        button.BorderBrush = isSelected ? WpfBrushes.White : WpfBrushes.Transparent;
+    }
+
+    private void SelectTool(AnnotationTool tool)
+    {
+        if (_isEditingText)
+        {
+            CommitInlineText();
+        }
+
+        _activeTool = tool;
+        UpdateToolbarState();
+    }
+
+    private void BeginInlineTextEdit(WpfPoint globalPos, WpfPoint localPoint)
+    {
+        HideToolbarTooltip();
+        _pendingTextPhysicalPoint = MapLocalUiToPhysicalPoint(localPoint);
+        _isEditingText = true;
+
+        InlineTextEditor.Text = string.Empty;
+        InlineTextEditor.Foreground = new SolidColorBrush(ToWpfColor(_activeColor));
+        InlineTextEditor.BorderBrush = new SolidColorBrush(ToWpfColor(_activeColor));
+        InlineTextEditor.FontSize = GetTextFontSize(1.0);
+
+        double left = Math.Clamp(globalPos.X, _selectionUiRect.Left + 2, Math.Max(_selectionUiRect.Left + 2, _selectionUiRect.Right - 130));
+        double top = Math.Clamp(globalPos.Y, _selectionUiRect.Top + 2, Math.Max(_selectionUiRect.Top + 2, _selectionUiRect.Bottom - 36));
+        Canvas.SetLeft(InlineTextEditor, left);
+        Canvas.SetTop(InlineTextEditor, top);
+
+        InlineTextEditor.Visibility = Visibility.Visible;
+        InlineTextEditor.Focus();
+    }
+
+    private void CommitInlineText()
+    {
+        if (!_isEditingText)
+        {
+            return;
+        }
+
+        string text = InlineTextEditor.Text.Trim();
+        _isEditingText = false;
+        InlineTextEditor.Visibility = Visibility.Collapsed;
+        InlineTextEditor.Text = string.Empty;
+        Focus();
+
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            _annotations.AddText(_pendingTextPhysicalPoint, text, _activeColor, GetTextFontSize(GetDpiScale()));
+            RefreshPreview();
+        }
+    }
+
+    private void CancelInlineText()
+    {
+        if (!_isEditingText)
+        {
+            return;
+        }
+
+        _isEditingText = false;
+        InlineTextEditor.Visibility = Visibility.Collapsed;
+        InlineTextEditor.Text = string.Empty;
+        Focus();
+    }
+
+    private void InlineTextEditor_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitInlineText();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            CancelInlineText();
+            e.Handled = true;
+        }
+    }
+
+    private void HandleAutoBlurAction()
+    {
+        if (_isScanningPii)
+        {
+            return;
+        }
+
+        if (_needsPiiRescan)
+        {
+            _needsPiiRescan = false;
+            _ = RunAutoBlurAsync();
+            return;
+        }
+
+        if (_annotations.AutoBlurRegionCount > 0)
+        {
+            if (_annotations.EnabledAutoBlurRegionCount > 0)
+            {
+                _annotations.SetAutoBlurRegionsEnabled(false);
+            }
+            else
+            {
+                if (!_annotations.IsBlurEnabled)
+                {
+                    _annotations.IsBlurEnabled = true;
+                }
+
+                _annotations.SetAutoBlurRegionsEnabled(true);
+            }
+
+            RefreshPreview();
+            return;
+        }
+
+        _ = RunAutoBlurAsync();
+    }
+
+    private async Task RunAutoBlurAsync()
+    {
+        if (_isScanningPii || _baseCroppedBitmap is null)
+        {
+            return;
+        }
+
+        _isScanningPii = true;
+        UpdateToolbarState();
+
+        try
+        {
+            using var scanBitmap = (Bitmap)_baseCroppedBitmap.Clone();
+            var lines = await Task.Run(() => _ocrService.RecognizeAsync(scanBitmap));
+            var matches = PiiDetector.Detect(lines, new System.Drawing.Size(scanBitmap.Width, scanBitmap.Height));
+
+            if (!IsLoaded)
+            {
+                return;
+            }
+
+            int strength = Math.Max(8, (int)Math.Round(12.0 * GetDpiScale()));
+            MergeDetectedPiiRegions(_annotations, matches, strength);
+
+            _hasScannedPii = true;
+            _needsPiiRescan = false;
+            RefreshPreview();
+        }
+        catch
+        {
+            _hasScannedPii = true;
+        }
+        finally
+        {
+            _isScanningPii = false;
+            if (IsLoaded)
+            {
+                UpdateToolbarState();
+                EditorToolbar.UpdateLayout();
+                ClampToolbarToMonitor();
+            }
+        }
+    }
+
+    internal static int MergeDetectedPiiRegions(
+        AnnotationDocument document,
+        IEnumerable<PiiMatch> matches,
+        int strength)
+    {
+        int added = 0;
+
+        foreach (var match in matches)
+        {
+            if (HasOverlappingBlurRegion(document.BlurRegions, match.Bounds))
+            {
+                continue;
+            }
+
+            document.AddBlurRegion(match.Bounds, strength, label: match.Category);
+            added++;
+        }
+
+        if (added > 0 && !document.IsBlurEnabled)
+        {
+            document.ToggleAllBlur();
+        }
+
+        return added;
+    }
+
+    internal static bool HasOverlappingBlurRegion(
+        IEnumerable<BlurRegionAnnotation> existingRegions,
+        DrawingRectangle candidate,
+        double overlapThreshold = 0.7)
+    {
+        foreach (var existing in existingRegions)
+        {
+            var intersection = DrawingRectangle.Intersect(existing.Bounds, candidate);
+            if (intersection.IsEmpty)
+            {
+                continue;
+            }
+
+            double overlapArea = (double)intersection.Width * intersection.Height;
+            double candidateArea = Math.Max(1.0, (double)candidate.Width * candidate.Height);
+            if (overlapArea / candidateArea >= overlapThreshold)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void ToggleAllBlur()
+    {
+        _annotations.ToggleAllBlur();
+        RefreshPreview();
+        ClampToolbarToMonitor();
+    }
+
+    private void ToggleRedactionStyle()
+    {
+        _annotations.RedactionStyle = _annotations.RedactionStyle == RedactionStyle.Mosaic
+            ? RedactionStyle.Solid
+            : RedactionStyle.Mosaic;
+        RefreshPreview();
+        ClampToolbarToMonitor();
+    }
+
+    private void CycleAnnotationSize()
+    {
+        _strokeSize = _strokeSize switch
+        {
+            StrokeSize.Small => StrokeSize.Medium,
+            StrokeSize.Medium => StrokeSize.Large,
+            _ => StrokeSize.Small
+        };
+        UpdateToolbarState();
+    }
+
+    private float GetRectangleThickness(double scale) => (float)((_strokeSize switch
+    {
+        StrokeSize.Small => 2.0,
+        StrokeSize.Large => 4.8,
+        _ => 3.0
+    }) * scale);
+
+    private float GetArrowThickness(double scale) => (float)((_strokeSize switch
+    {
+        StrokeSize.Small => 2.4,
+        StrokeSize.Large => 5.5,
+        _ => 3.5
+    }) * scale);
+
+    private float GetStepBadgeRadius(double scale) => (float)Math.Max(9.0, (_strokeSize switch
+    {
+        StrokeSize.Small => 11.0,
+        StrokeSize.Large => 18.0,
+        _ => 14.0
+    }) * scale);
+
+    private float GetTextFontSize(double scale) => (float)Math.Max(11.0, (_strokeSize switch
+    {
+        StrokeSize.Small => 14.0,
+        StrokeSize.Large => 24.0,
+        _ => 18.0
+    }) * scale);
+
+    private void ToggleFooter()
+    {
+        _includeContextFooter = !_includeContextFooter;
+        UpdateFooterPreview();
+        UpdateToolbarState();
+        EditorToolbar.UpdateLayout();
+        if (!_hasUserMovedToolbar)
+        {
+            PositionToolbar(_selectionUiRect);
+        }
+        else
+        {
+            ClampToolbarToMonitor();
+        }
+    }
+
+    private void CopyMarkdownToClipboard()
+    {
+        string markdown = ContextFormatter.FormatMarkdown(_context);
+        System.Windows.Clipboard.SetText(markdown);
+
+        CopyMarkdownText.Text = "MD ✓";
+        CopyMarkdownButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(34, 197, 94));
+        CopyMarkdownButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
+
+        _mdFeedbackTimer?.Stop();
+        _mdFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _mdFeedbackTimer.Tick += (_, _) =>
+        {
+            _mdFeedbackTimer?.Stop();
+            CopyMarkdownText.Text = "MD";
+            CopyMarkdownButton.BorderBrush = WpfBrushes.Transparent;
+            CopyMarkdownButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+        };
+        _mdFeedbackTimer.Start();
+    }
+
+    private void PerformUndo()
+    {
+        if (_annotations.Undo())
+        {
+            RefreshPreview();
+        }
+    }
+
+    private void CompleteWithAction(OverlayAction action)
+    {
+        if (_isEditingText)
+        {
+            CommitInlineText();
+        }
+
+        if (_baseCroppedBitmap is null)
+        {
+            Cancel();
+            return;
+        }
+
+        var annotated = AnnotationRenderer.Render(_baseCroppedBitmap, _annotations);
+        if (_includeContextFooter)
+        {
+            try
+            {
+                CroppedResult = ContextFooterRenderer.AppendFooter(annotated, _context);
+            }
+            finally
+            {
+                annotated.Dispose();
+            }
+        }
+        else
+        {
+            CroppedResult = annotated;
+        }
+
+        Action = action;
+        DialogResult = true;
+        Close();
+    }
+
+    // Toolbar button handlers
+    private void RectToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Rectangle);
+    private void ArrowToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Arrow);
+    private void StepToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.StepBadge);
+    private void BlurToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Blur);
+    private void HighlighterToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Highlighter);
+    private void TextToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Text);
+    private void AutoBlurButton_Click(object sender, RoutedEventArgs e) => HandleAutoBlurAction();
+    private void RedactionStyleButton_Click(object sender, RoutedEventArgs e) => ToggleRedactionStyle();
+    private void SizeToggleButton_Click(object sender, RoutedEventArgs e) => CycleAnnotationSize();
+    private void ToggleBlurButton_Click(object sender, RoutedEventArgs e) => ToggleAllBlur();
+    private void ToggleFooterButton_Click(object sender, RoutedEventArgs e) => ToggleFooter();
+    private void CopyMarkdownButton_Click(object sender, RoutedEventArgs e) => CopyMarkdownToClipboard();
+    private void UndoButton_Click(object sender, RoutedEventArgs e) => PerformUndo();
+    private void CopyButton_Click(object sender, RoutedEventArgs e) => CompleteWithAction(OverlayAction.Copy);
+    private void SaveButton_Click(object sender, RoutedEventArgs e) => CompleteWithAction(OverlayAction.Save);
+    private void CancelButton_Click(object sender, RoutedEventArgs e) => Cancel();
+
+    private void ColorSwatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string hex })
+        {
+            _activeColor = ColorTranslator.FromHtml(hex);
+            UpdateToolbarState();
+        }
+    }
+
+    private void UpdateSelection(WpfPoint currentPoint)
+    {
+        var uiRect = MakeRect(_startPoint, currentPoint);
+        var physicalRect = MapToPhysicalRect(uiRect);
+        UpdateSelectionVisuals(uiRect, physicalRect);
+    }
+
+    private void UpdateSelectionVisuals(Rect uiRect, DrawingRectangle physicalRect)
+    {
+        UpdateDimCutout(uiRect);
+
+        SelectionBorder.Visibility = Visibility.Visible;
+        Canvas.SetLeft(SelectionBorder, uiRect.Left);
+        Canvas.SetTop(SelectionBorder, uiRect.Top);
+        SelectionBorder.Width = uiRect.Width;
+        SelectionBorder.Height = uiRect.Height;
+
+        SizeBadgeText.Text = $"{physicalRect.Width} × {physicalRect.Height} px";
+        SizeBadge.Visibility = Visibility.Visible;
+
+        double badgeX = Math.Clamp(uiRect.Left, 8, Math.Max(8, ActualWidth - 130));
+        double badgeY = uiRect.Top >= 32 ? uiRect.Top - 28 : uiRect.Top + 6;
+        Canvas.SetLeft(SizeBadge, badgeX);
+        Canvas.SetTop(SizeBadge, badgeY);
+    }
+
+    private void UpdateDimCutout(Rect selectionRect)
+    {
+        var fullGeometry = new RectangleGeometry(new Rect(0, 0, ActualWidth, ActualHeight));
+
+        if (selectionRect.IsEmpty || selectionRect.Width < 1 || selectionRect.Height < 1)
+        {
+            DimPath.Data = fullGeometry;
+            return;
+        }
+
+        var cutout = new RectangleGeometry(selectionRect);
+        DimPath.Data = new CombinedGeometry(GeometryCombineMode.Exclude, fullGeometry, cutout);
+    }
+
+    private WpfPoint ClampToSelectionLocal(WpfPoint globalPoint)
+    {
+        double localX = Math.Clamp(globalPoint.X - _selectionUiRect.Left, 0, _selectionUiRect.Width);
+        double localY = Math.Clamp(globalPoint.Y - _selectionUiRect.Top, 0, _selectionUiRect.Height);
+        return new WpfPoint(localX, localY);
+    }
+
+    private DrawingPoint MapLocalUiToPhysicalPoint(WpfPoint localPoint)
+    {
+        double scaleX = _selectionUiRect.Width > 0 ? _selectionPhysicalRect.Width / _selectionUiRect.Width : 1.0;
+        double scaleY = _selectionUiRect.Height > 0 ? _selectionPhysicalRect.Height / _selectionUiRect.Height : 1.0;
+
+        int x = Math.Clamp((int)Math.Round(localPoint.X * scaleX), 0, Math.Max(0, _selectionPhysicalRect.Width - 1));
+        int y = Math.Clamp((int)Math.Round(localPoint.Y * scaleY), 0, Math.Max(0, _selectionPhysicalRect.Height - 1));
+        return new DrawingPoint(x, y);
+    }
+
+    private double GetDpiScale()
+    {
+        return ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
+    }
+
+    private DrawingRectangle MapToPhysicalRect(Rect uiRect)
+    {
+        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+
+        int x = (int)Math.Round(uiRect.Left * scaleX);
+        int y = (int)Math.Round(uiRect.Top * scaleY);
+        int width = (int)Math.Round(uiRect.Width * scaleX);
+        int height = (int)Math.Round(uiRect.Height * scaleY);
+
+        x = Math.Clamp(x, 0, _capturedScreen.Image.Width - 1);
+        y = Math.Clamp(y, 0, _capturedScreen.Image.Height - 1);
+        width = Math.Clamp(width, 0, _capturedScreen.Image.Width - x);
+        height = Math.Clamp(height, 0, _capturedScreen.Image.Height - y);
+
+        return new DrawingRectangle(x, y, width, height);
+    }
+
+    private static Rect MakeRect(WpfPoint a, WpfPoint b)
+    {
+        double x = Math.Min(a.X, b.X);
+        double y = Math.Min(a.Y, b.Y);
+        double width = Math.Abs(a.X - b.X);
+        double height = Math.Abs(a.Y - b.Y);
+        return new Rect(x, y, width, height);
+    }
+
+    private static DrawingRectangle MakeDrawingRect(DrawingPoint a, DrawingPoint b)
+    {
+        int x = Math.Min(a.X, b.X);
+        int y = Math.Min(a.Y, b.Y);
+        int width = Math.Abs(a.X - b.X);
+        int height = Math.Abs(a.Y - b.Y);
+        return new DrawingRectangle(x, y, width, height);
+    }
+
+    private static WpfColor ToWpfColor(DrawingColor c) => WpfColor.FromArgb(c.A, c.R, c.G, c.B);
+
+    private void SetToolbarFaded(bool faded)
+    {
+        if (_isToolbarFaded == faded)
+        {
+            return;
+        }
+
+        _isToolbarFaded = faded;
+        if (faded)
+        {
+            HideToolbarTooltip();
+        }
+
+        EditorToolbar.IsHitTestVisible = !faded;
+        var animation = new DoubleAnimation(
+            faded ? 0.15 : 1.0,
+            TimeSpan.FromMilliseconds(faded ? 110 : 140))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+        };
+        EditorToolbar.BeginAnimation(OpacityProperty, animation);
+    }
+
+    private void ResetToolbarFadeImmediate()
+    {
+        _isToolbarFaded = false;
+        EditorToolbar.BeginAnimation(OpacityProperty, null);
+        EditorToolbar.Opacity = 1.0;
+        EditorToolbar.IsHitTestVisible = true;
+    }
+
+    private void Cancel()
+    {
+        HideToolbarTooltip();
+        ResetToolbarFadeImmediate();
+        CancelInlineText();
+        _isSelecting = false;
+        _isDrawing = false;
+        _isDraggingToolbar = false;
+        _activeResizeHandle = null;
+        if (EditorToolbar.IsMouseCaptured)
+        {
+            EditorToolbar.ReleaseMouseCapture();
+        }
+        if (IsMouseCaptured)
+        {
+            ReleaseMouseCapture();
+        }
+
+        Action = OverlayAction.Cancel;
+        CroppedResult = null;
+        DialogResult = false;
+        Close();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int x;
+        public int y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetPhysicalCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+}

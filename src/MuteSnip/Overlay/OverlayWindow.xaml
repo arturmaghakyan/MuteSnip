@@ -1,0 +1,505 @@
+<Window x:Class="MuteSnip.Overlay.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:MuteSnip.Overlay"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        AllowsTransparency="False"
+        Background="Black"
+        Cursor="Cross"
+        KeyDown="Window_KeyDown"
+        MouseLeftButtonDown="Window_MouseLeftButtonDown"
+        MouseMove="Window_MouseMove"
+        MouseLeftButtonUp="Window_MouseLeftButtonUp"
+        MouseRightButtonDown="Window_MouseRightButtonDown">
+    <Window.Resources>
+        <Style x:Key="ToolbarButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="7,4" />
+            <Setter Property="Margin" Value="1.5,0" />
+            <Setter Property="MinWidth" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FontFamily" Value="Segoe UI" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#334155" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#475569" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.38" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PrimaryActionButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}">
+            <Setter Property="Background" Value="#0284C7" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#0EA5E9" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#0369A1" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ColorSwatchButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Margin" Value="1.5,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ResizeHandleStyle" TargetType="Border">
+            <Setter Property="Width" Value="10" />
+            <Setter Property="Height" Value="10" />
+            <Setter Property="Background" Value="White" />
+            <Setter Property="BorderBrush" Value="#0284C7" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="2" />
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="RootGrid">
+        <!-- Frozen desktop screenshot -->
+        <Image x:Name="BackgroundImage"
+               Stretch="Fill"
+               RenderOptions.BitmapScalingMode="NearestNeighbor" />
+
+        <!-- Semi-transparent dim layer with clear cutout for selection -->
+        <Path x:Name="DimPath"
+              Fill="#73000000"
+              IsHitTestVisible="False" />
+
+        <!-- Selection visuals, rendered preview, and live drawing overlays -->
+        <Canvas x:Name="OverlayCanvas" IsHitTestVisible="False">
+            <!-- Live rendered preview of cropped region + annotations + blur -->
+            <Image x:Name="PreviewImage"
+                   Stretch="Fill"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   Visibility="Collapsed" />
+
+            <!-- Disabled blur region indicators (never exported) -->
+            <Canvas x:Name="BlurIndicatorCanvas"
+                    ClipToBounds="True"
+                    Visibility="Collapsed" />
+
+            <!-- Live rubber-band shape while dragging -->
+            <Canvas x:Name="LiveDrawCanvas"
+                    ClipToBounds="True"
+                    Visibility="Collapsed" />
+
+            <Rectangle x:Name="SelectionBorder"
+                       Stroke="#38BDF8"
+                       StrokeThickness="2"
+                       Visibility="Collapsed" />
+
+            <!-- Live preview of the optional QA environment footer bar -->
+            <Border x:Name="FooterPreviewBar"
+                    Background="#EB0F172A"
+                    BorderBrush="#38BDF8"
+                    BorderThickness="1,1.5,1,1"
+                    Padding="10,6"
+                    Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock x:Name="FooterPreviewPrimaryText"
+                               Foreground="#E2E8F0"
+                               FontFamily="Segoe UI"
+                               FontSize="11"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="FooterPreviewSecondaryText"
+                               Foreground="#94A3B8"
+                               FontFamily="Segoe UI"
+                               FontSize="10"
+                               Margin="0,2,0,0"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="SizeBadge"
+                    Background="#E60F172A"
+                    BorderBrush="#38BDF8"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="6,3"
+                    Visibility="Collapsed">
+                <TextBlock x:Name="SizeBadgeText"
+                           Foreground="White"
+                           FontFamily="Segoe UI"
+                           FontSize="12"
+                           FontWeight="SemiBold" />
+            </Border>
+        </Canvas>
+
+        <!-- Interactive 8-point selection resize handles -->
+        <Canvas x:Name="ResizeHandlesCanvas" Visibility="Collapsed">
+            <Border x:Name="HandleNW" Style="{StaticResource ResizeHandleStyle}" Cursor="SizeNWSE" Tag="NW" MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleN"  Style="{StaticResource ResizeHandleStyle}" Cursor="SizeNS"   Tag="N"  MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleNE" Style="{StaticResource ResizeHandleStyle}" Cursor="SizeNESW" Tag="NE" MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleE"  Style="{StaticResource ResizeHandleStyle}" Cursor="SizeWE"   Tag="E"  MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleSE" Style="{StaticResource ResizeHandleStyle}" Cursor="SizeNWSE" Tag="SE" MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleS"  Style="{StaticResource ResizeHandleStyle}" Cursor="SizeNS"   Tag="S"  MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleSW" Style="{StaticResource ResizeHandleStyle}" Cursor="SizeNESW" Tag="SW" MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+            <Border x:Name="HandleW"  Style="{StaticResource ResizeHandleStyle}" Cursor="SizeWE"   Tag="W"  MouseLeftButtonDown="ResizeHandle_MouseLeftButtonDown" />
+        </Canvas>
+
+        <!-- Interactive floating editor toolbar -->
+        <Canvas x:Name="ToolbarCanvas">
+            <Border x:Name="EditorToolbar"
+                    Visibility="Collapsed"
+                    Background="#D10F172A"
+                    BorderBrush="#CC334155"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="6,5"
+                    Cursor="Arrow"
+                    MouseLeftButtonDown="EditorToolbar_MouseLeftButtonDown"
+                    MouseMove="EditorToolbar_MouseMove"
+                    MouseLeave="EditorToolbar_MouseLeave"
+                    MouseLeftButtonUp="EditorToolbar_MouseLeftButtonUp"
+                    MouseRightButtonDown="EditorToolbar_MouseRightButtonDown">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="16" ShadowDepth="4" Opacity="0.45" />
+                </Border.Effect>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- Drag handle -->
+                    <Border x:Name="ToolbarDragHandle"
+                            Background="Transparent"
+                            Cursor="SizeAll"
+                            Padding="4,6,6,6"
+                            Margin="0,0,2,0"
+                            local:OverlayWindow.HintText="Drag toolbar — Move panel anywhere on screen">
+                        <Grid Width="8" Height="14" VerticalAlignment="Center">
+                            <Grid.RowDefinitions>
+                                <RowDefinition />
+                                <RowDefinition />
+                                <RowDefinition />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition />
+                                <ColumnDefinition />
+                            </Grid.ColumnDefinitions>
+                            <Ellipse Grid.Row="0" Grid.Column="0" Width="2.5" Height="2.5" Fill="#64748B" />
+                            <Ellipse Grid.Row="0" Grid.Column="1" Width="2.5" Height="2.5" Fill="#64748B" />
+                            <Ellipse Grid.Row="1" Grid.Column="0" Width="2.5" Height="2.5" Fill="#64748B" />
+                            <Ellipse Grid.Row="1" Grid.Column="1" Width="2.5" Height="2.5" Fill="#64748B" />
+                            <Ellipse Grid.Row="2" Grid.Column="0" Width="2.5" Height="2.5" Fill="#64748B" />
+                            <Ellipse Grid.Row="2" Grid.Column="1" Width="2.5" Height="2.5" Fill="#64748B" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Rectangle tool -->
+                    <Button x:Name="RectToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Rectangle (1 / R) — Draw a box outline"
+                            Click="RectToolButton_Click">
+                        <Rectangle Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" RadiusX="1.5" RadiusY="1.5" />
+                    </Button>
+
+                    <!-- Arrow tool -->
+                    <Button x:Name="ArrowToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Arrow (2 / A) — Point to a UI element"
+                            Click="ArrowToolButton_Click">
+                        <Path Data="M 2,12 L 13,2 M 7,2 L 13,2 L 13,8"
+                              Stroke="#F8FAFC" StrokeThickness="2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Width="15" Height="14" />
+                    </Button>
+
+                    <!-- Step badge tool -->
+                    <Button x:Name="StepToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Step 1-2-3 (3 / N) — Place numbered step badges"
+                            Click="StepToolButton_Click">
+                        <Border Width="18" Height="18" CornerRadius="9" Background="#EF4444" BorderBrush="White" BorderThickness="1.2">
+                            <TextBlock x:Name="StepToolNumberText" Text="1" Foreground="White" FontSize="10" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0" />
+                        </Border>
+                    </Button>
+
+                    <!-- Manual Blur tool -->
+                    <Button x:Name="BlurToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Blur (4 / B) — Drag to blur; click existing box to toggle"
+                            Click="BlurToolButton_Click">
+                        <Grid Width="14" Height="14">
+                            <Grid.RowDefinitions>
+                                <RowDefinition />
+                                <RowDefinition />
+                                <RowDefinition />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition />
+                                <ColumnDefinition />
+                                <ColumnDefinition />
+                            </Grid.ColumnDefinitions>
+                            <Rectangle Grid.Row="0" Grid.Column="0" Fill="#F8FAFC" Opacity="0.9" />
+                            <Rectangle Grid.Row="0" Grid.Column="1" Fill="#94A3B8" Opacity="0.6" />
+                            <Rectangle Grid.Row="0" Grid.Column="2" Fill="#F8FAFC" Opacity="0.85" />
+                            <Rectangle Grid.Row="1" Grid.Column="0" Fill="#94A3B8" Opacity="0.55" />
+                            <Rectangle Grid.Row="1" Grid.Column="1" Fill="#F8FAFC" Opacity="0.95" />
+                            <Rectangle Grid.Row="1" Grid.Column="2" Fill="#94A3B8" Opacity="0.55" />
+                            <Rectangle Grid.Row="2" Grid.Column="0" Fill="#F8FAFC" Opacity="0.85" />
+                            <Rectangle Grid.Row="2" Grid.Column="1" Fill="#94A3B8" Opacity="0.6" />
+                            <Rectangle Grid.Row="2" Grid.Column="2" Fill="#F8FAFC" Opacity="0.9" />
+                        </Grid>
+                    </Button>
+
+                    <!-- Highlighter tool -->
+                    <Button x:Name="HighlighterToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Highlighter (5 / L) — Semi-transparent highlight in selected color"
+                            Click="HighlighterToolButton_Click">
+                        <Grid Width="15" Height="14">
+                            <Rectangle Width="14" Height="6" Fill="#F59E0B" Opacity="0.85" RadiusX="1.5" RadiusY="1.5"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center" />
+                            <Line X1="1" Y1="12" X2="14" Y2="12" Stroke="#F8FAFC" StrokeThickness="1.5" />
+                        </Grid>
+                    </Button>
+
+                    <!-- Text annotation tool -->
+                    <Button x:Name="TextToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Text (6 / T) — Click anywhere to type; Enter to apply, Esc to cancel"
+                            Click="TextToolButton_Click">
+                        <TextBlock Text="T" Foreground="#F8FAFC" FontFamily="Segoe UI" FontSize="13.5" FontWeight="Bold" />
+                    </Button>
+
+                    <!-- Divider -->
+                    <Border Width="1" Height="18" Background="#334155" Margin="4,0" />
+
+                    <!-- Color swatches -->
+                    <Button x:Name="ColorRedButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#EF4444"
+                            local:OverlayWindow.HintText="Color: Red" Tag="#EF4444" Click="ColorSwatch_Click" />
+                    <Button x:Name="ColorAmberButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#F59E0B"
+                            local:OverlayWindow.HintText="Color: Amber" Tag="#F59E0B" Click="ColorSwatch_Click" />
+                    <Button x:Name="ColorGreenButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#22C55E"
+                            local:OverlayWindow.HintText="Color: Green" Tag="#22C55E" Click="ColorSwatch_Click" />
+                    <Button x:Name="ColorBlueButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#38BDF8"
+                            local:OverlayWindow.HintText="Color: Blue" Tag="#38BDF8" Click="ColorSwatch_Click" />
+
+                    <!-- Stroke / badge size S / M / L -->
+                    <Button x:Name="SizeToggleButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            MinWidth="26"
+                            Padding="6,4"
+                            Margin="4,0,1.5,0"
+                            local:OverlayWindow.HintText="Size S/M/L (S) — Cycle stroke thickness, badge &amp; font size"
+                            Click="SizeToggleButton_Click">
+                        <TextBlock x:Name="SizeToggleText" Text="M" />
+                    </Button>
+
+                    <!-- Divider -->
+                    <Border Width="1" Height="18" Background="#334155" Margin="4,0" />
+
+                    <!-- Auto-blur PII via local OCR -->
+                    <Button x:Name="AutoBlurButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="PII Auto-Blur (P) — Detect &amp; blur sensitive data locally via OCR"
+                            Click="AutoBlurButton_Click">
+                        <TextBlock x:Name="AutoBlurText" Text="PII" />
+                    </Button>
+
+                    <!-- Redaction style: Mosaic vs irreversible Solid -->
+                    <Button x:Name="RedactionStyleButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Redaction style (X) — Switch Mosaic blur vs irreversible Solid fill"
+                            Click="RedactionStyleButton_Click">
+                        <TextBlock x:Name="RedactionStyleText" Text="Mosaic" />
+                    </Button>
+
+                    <!-- Blur visibility toggle -->
+                    <Button x:Name="ToggleBlurButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Toggle Blur (H) — Show or hide all blur layers"
+                            Click="ToggleBlurButton_Click">
+                        <TextBlock x:Name="ToggleBlurText" Text="Blur" />
+                    </Button>
+
+                    <!-- Context footer toggle -->
+                    <Button x:Name="ToggleFooterButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="QA Footer (F) — Append OS, app &amp; sanitized URL bar"
+                            Click="ToggleFooterButton_Click">
+                        <TextBlock x:Name="ToggleFooterText" Text="Footer" />
+                    </Button>
+
+                    <!-- Copy Markdown context -->
+                    <Button x:Name="CopyMarkdownButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Copy Markdown (M) — Copy environment block for bug reports"
+                            Click="CopyMarkdownButton_Click">
+                        <TextBlock x:Name="CopyMarkdownText" Text="MD" />
+                    </Button>
+
+                    <!-- Undo -->
+                    <Button x:Name="UndoButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Undo (Ctrl+Z) — Undo last annotation"
+                            IsEnabled="False"
+                            Click="UndoButton_Click">
+                        <Path Data="M 5,4 L 1,8 L 5,12 M 2,8 L 10,8 C 13,8 14,10 14,12"
+                              Stroke="#F8FAFC" StrokeThickness="1.8"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Width="14" Height="13" />
+                    </Button>
+
+                    <!-- Divider -->
+                    <Border Width="1" Height="18" Background="#334155" Margin="4,0" />
+
+                    <!-- Copy -->
+                    <Button x:Name="CopyButton"
+                            Style="{StaticResource PrimaryActionButtonStyle}"
+                            local:OverlayWindow.HintText="Copy (Ctrl+C / Enter) — Copy screenshot to clipboard"
+                            Click="CopyButton_Click">
+                        <TextBlock Text="Copy" />
+                    </Button>
+
+                    <!-- Save -->
+                    <Button x:Name="SaveButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Save (Ctrl+S) — Save PNG to default folder"
+                            Click="SaveButton_Click">
+                        <TextBlock Text="Save" />
+                    </Button>
+
+                    <!-- Cancel -->
+                    <Button x:Name="CancelButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Cancel (Esc) — Close without saving"
+                            Click="CancelButton_Click">
+                        <Path Data="M 3,3 L 11,11 M 11,3 L 3,11"
+                              Stroke="#F87171" StrokeThickness="2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Width="14" Height="14" />
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- Instant, Topmost-safe floating tooltip for toolbar controls -->
+            <Border x:Name="ToolbarTooltipPill"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False"
+                    Background="#F50F172A"
+                    BorderBrush="#38BDF8"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="9,5"
+                    MaxWidth="420">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="12" ShadowDepth="3" Opacity="0.45" />
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock x:Name="ToolbarTooltipTitle"
+                               Foreground="#F8FAFC"
+                               FontFamily="Segoe UI"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               TextWrapping="Wrap" />
+                    <TextBlock x:Name="ToolbarTooltipDetail"
+                               Foreground="#94A3B8"
+                               FontFamily="Segoe UI"
+                               FontSize="10.5"
+                               Margin="0,2,0,0"
+                               TextWrapping="Wrap"
+                               Visibility="Collapsed" />
+                </StackPanel>
+            </Border>
+
+            <!-- Inline text input for Text annotation tool -->
+            <TextBox x:Name="InlineTextEditor"
+                     Visibility="Collapsed"
+                     MinWidth="90"
+                     MaxWidth="420"
+                     Padding="4,2"
+                     Background="#40FFFFFF"
+                     Foreground="#F8FAFC"
+                     CaretBrush="#38BDF8"
+                     BorderBrush="#38BDF8"
+                     BorderThickness="1"
+                     FontFamily="Segoe UI"
+                     FontWeight="Bold"
+                     FontSize="15"
+                     Cursor="IBeam"
+                     AcceptsReturn="False"
+                     PreviewKeyDown="InlineTextEditor_PreviewKeyDown">
+                <TextBox.Effect>
+                    <DropShadowEffect Color="White" BlurRadius="6" ShadowDepth="0" Opacity="0.85" />
+                </TextBox.Effect>
+            </TextBox>
+        </Canvas>
+
+        <!-- Compact hint pill -->
+        <Border x:Name="HintBanner"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,18,0,0"
+                Background="#E60F172A"
+                BorderBrush="#334155"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="14,8"
+                IsHitTestVisible="False">
+            <TextBlock Text="Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
+                       Foreground="#F8FAFC"
+                       FontFamily="Segoe UI"
+                       FontSize="13" />
+        </Border>
+    </Grid>
+</Window>
