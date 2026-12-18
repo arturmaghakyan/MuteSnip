@@ -278,6 +278,58 @@ public class OverlayLayoutTests
         Assert.Equal(58, pos.Y);
     }
 
+    [Fact]
+    public void SnapArrowEndpoint_NearHorizontal_SnapsToHorizontal()
+    {
+        var result = OverlayWindow.SnapArrowEndpoint(new Point(100, 100), new Point(200, 108));
+
+        Assert.True(Math.Abs(result.Y - 100) < 1e-6);
+        Assert.True(result.X > 100);
+    }
+
+    [Fact]
+    public void SnapArrowEndpoint_NearVertical_SnapsToVertical()
+    {
+        var result = OverlayWindow.SnapArrowEndpoint(new Point(100, 100), new Point(106, 220));
+
+        Assert.True(Math.Abs(result.X - 100) < 1e-6);
+        Assert.True(result.Y > 100);
+    }
+
+    [Fact]
+    public void SnapArrowEndpoint_NearDiagonal_SnapsTo45Degrees()
+    {
+        var result = OverlayWindow.SnapArrowEndpoint(new Point(100, 100), new Point(180, 175));
+
+        Assert.True(Math.Abs((result.X - 100) - (result.Y - 100)) < 1e-6);
+        Assert.True(result.X > 100);
+        Assert.True(result.Y > 100);
+    }
+
+    [Fact]
+    public void SnapArrowEndpoint_ZeroLength_ReturnsEnd()
+    {
+        var result = OverlayWindow.SnapArrowEndpoint(new Point(100, 100), new Point(100, 100));
+
+        Assert.Equal(100.0, result.X);
+        Assert.Equal(100.0, result.Y);
+    }
+
+    [Theory]
+    [InlineData(StrokeSize.Small, 120, StrokeSize.Medium)]
+    [InlineData(StrokeSize.Medium, 120, StrokeSize.Large)]
+    [InlineData(StrokeSize.Large, 120, StrokeSize.Large)]
+    [InlineData(StrokeSize.Large, -120, StrokeSize.Medium)]
+    [InlineData(StrokeSize.Medium, -120, StrokeSize.Small)]
+    [InlineData(StrokeSize.Small, -120, StrokeSize.Small)]
+    [InlineData(StrokeSize.Small, 0, StrokeSize.Small)]
+    [InlineData(StrokeSize.Medium, 0, StrokeSize.Medium)]
+    [InlineData(StrokeSize.Large, 0, StrokeSize.Large)]
+    public void StepStrokeSize_MapsWheelDeltaToAnnotationSize(StrokeSize current, int delta, StrokeSize expected)
+    {
+        Assert.Equal(expected, OverlayWindow.StepStrokeSize(current, delta));
+    }
+
     private static PiiMatch MakePiiMatch(int x, int y, int width, int height, string category) =>
         new(category, "sample", new DrawingRectangle(x, y, width, height));
 }

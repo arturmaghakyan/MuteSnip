@@ -10,6 +10,7 @@
         Background="Black"
         Cursor="Cross"
         KeyDown="Window_KeyDown"
+        PreviewMouseWheel="Window_PreviewMouseWheel"
         MouseLeftButtonDown="Window_MouseLeftButtonDown"
         MouseMove="Window_MouseMove"
         MouseLeftButtonUp="Window_MouseLeftButtonUp"

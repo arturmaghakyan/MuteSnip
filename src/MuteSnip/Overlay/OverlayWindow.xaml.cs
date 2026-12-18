@@ -310,6 +310,23 @@ public partial class OverlayWindow : Window
         }
     }
 
+    private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!_isAnnotating || _isEditingText || e.Delta == 0)
+        {
+            return;
+        }
+
+        var next = StepStrokeSize(_strokeSize, e.Delta);
+        if (next != _strokeSize)
+        {
+            _strokeSize = next;
+            UpdateToolbarState();
+        }
+
+        e.Handled = true;
+    }
+
     private void Window_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (!_isAnnotating)
@@ -1110,6 +1127,13 @@ public partial class OverlayWindow : Window
             }
             case AnnotationTool.Arrow:
             {
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                {
+                    endLocal = SnapArrowEndpoint(startLocal, endLocal);
+                    pEnd = MapLocalUiToPhysicalPoint(endLocal);
+                    uiDistance = double.Hypot(endLocal.X - startLocal.X, endLocal.Y - startLocal.Y);
+                }
+
                 if (uiDistance >= 6)
                 {
                     _annotations.AddArrow(pStart, pEnd, _activeColor, GetArrowThickness(scale));
@@ -1194,12 +1218,15 @@ public partial class OverlayWindow : Window
             }
             case AnnotationTool.Arrow:
             {
+                var effectiveEnd = (Keyboard.Modifiers & ModifierKeys.Shift) != 0
+                    ? SnapArrowEndpoint(_drawStartLocal, currentLocal)
+                    : currentLocal;
                 var line = new Line
                 {
                     X1 = _drawStartLocal.X,
                     Y1 = _drawStartLocal.Y,
-                    X2 = currentLocal.X,
-                    Y2 = currentLocal.Y,
+                    X2 = effectiveEnd.X,
+                    Y2 = effectiveEnd.Y,
                     Stroke = strokeBrush,
                     StrokeThickness = GetArrowThickness(1.0),
                     StrokeStartLineCap = PenLineCap.Round,
@@ -1684,6 +1711,50 @@ public partial class OverlayWindow : Window
             _ => StrokeSize.Small
         };
         UpdateToolbarState();
+    }
+
+    internal static WpfPoint SnapArrowEndpoint(WpfPoint start, WpfPoint end)
+    {
+        double dx = end.X - start.X;
+        double dy = end.Y - start.Y;
+        double distance = double.Hypot(dx, dy);
+        if (distance < 1e-6)
+        {
+            return end;
+        }
+
+        double angle = Math.Atan2(dy, dx);
+        const double step = Math.PI / 4.0;
+        double snappedAngle = Math.Round(angle / step) * step;
+
+        return new WpfPoint(
+            start.X + Math.Cos(snappedAngle) * distance,
+            start.Y + Math.Sin(snappedAngle) * distance);
+    }
+
+    internal static StrokeSize StepStrokeSize(StrokeSize current, int wheelDelta)
+    {
+        if (wheelDelta > 0)
+        {
+            return current switch
+            {
+                StrokeSize.Small => StrokeSize.Medium,
+                StrokeSize.Medium => StrokeSize.Large,
+                _ => StrokeSize.Large
+            };
+        }
+
+        if (wheelDelta < 0)
+        {
+            return current switch
+            {
+                StrokeSize.Large => StrokeSize.Medium,
+                StrokeSize.Medium => StrokeSize.Small,
+                _ => StrokeSize.Small
+            };
+        }
+
+        return current;
     }
 
     private float GetRectangleThickness(double scale) => (float)((_strokeSize switch

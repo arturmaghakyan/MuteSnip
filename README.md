@@ -71,6 +71,8 @@ MuteSnip is designed to work safely in both strict corporate NDA environments an
 | `5` / `L` | Translucent highlighter |
 | `6` / `T` | Inline text label (`Enter` to apply, `Esc` to cancel) |
 | `S` | Cycle annotation size (`S / M / L`) |
+| `Shift` (while drawing an arrow) | Snap arrow to 45° / horizontal / vertical |
+| `Mouse wheel` | Adjust annotation size (`S / M / L`) |
 | `P` | Run Auto-Blur / re-scan after resize / toggle detected PII layers |
 | `X` | Switch redaction style (`Mosaic` / `Solid`) |
 | `H` | Toggle all blur layers |
