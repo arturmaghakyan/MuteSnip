@@ -8,7 +8,22 @@
   Lightweight, <strong>local-first</strong> screenshot, annotation, and automatic PII redaction tool for Windows 10/11.
 </p>
 
+<p align="center">
+  <a href="https://github.com/arturmaghakyan/MuteSnip/releases/latest">
+    <img src="https://img.shields.io/badge/Download-MuteSnip.exe-0284c7?style=for-the-badge&logo=windows&logoColor=white" alt="Download MuteSnip.exe" />
+  </a>
+  <a href="https://github.com/arturmaghakyan/MuteSnip/releases/latest">
+    <img src="https://img.shields.io/github/v/release/arturmaghakyan/MuteSnip?style=for-the-badge&color=0f172a" alt="Latest Release" />
+  </a>
+</p>
+
 Built for QA engineers, developers, and product teams who need fast annotated screenshots with environment context and one-click sensitive-data redaction — keeping your data **offline by default**.
+
+## Download
+
+1. Open the [**Latest Release**](https://github.com/arturmaghakyan/MuteSnip/releases/latest) page and scroll to **Assets**.
+2. Download **`MuteSnip.exe`** (portable single-file executable, no installer required — optionally verify against `SHA256SUMS.txt`).
+3. Run `MuteSnip.exe` (requires [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/9.0)) and press **`PrintScreen`** or **`Ctrl+Shift+S`** to capture.
 
 ## In Action
 
@@ -41,6 +56,7 @@ MuteSnip is designed to work safely in both strict corporate NDA environments an
 - **v1.0 (Current):** 100% offline, zero third-party NuGet dependencies, zero network calls. Safe for strict NDA and air-gapped environments.
 - **v1.1 (Planned):** Headless CLI (`MuteSnip.exe capture --out ...`) and built-in local **Privacy-Safe MCP** server (`stdio`) so AI coding agents can capture already-redacted screenshots without leaking secrets into context.
 - **v1.2 (Planned):** Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints — supporting **local/on-premise models** (Ollama, LM Studio, vLLM, corporate gateways) as well as **strictly opt-in cloud endpoints**. Cloud mode will always be **off by default** and never required for NDA-sensitive teams.
+- **v2.0 (Planned):** Cross-platform **macOS** support with native on-device OCR and distribution via Homebrew.
 
 ## Keyboard Shortcuts
 

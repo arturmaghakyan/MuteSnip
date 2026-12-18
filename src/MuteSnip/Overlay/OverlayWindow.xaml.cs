@@ -129,8 +129,64 @@ public partial class OverlayWindow : Window
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         UpdateDimCutout(Rect.Empty);
+        PositionHintBanner();
         Activate();
         Focus();
+    }
+
+    private void PositionHintBanner()
+    {
+        if (HintBanner.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        HintBanner.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double bannerWidth = Math.Max(HintBanner.ActualWidth, HintBanner.DesiredSize.Width);
+        double bannerHeight = Math.Max(HintBanner.ActualHeight, HintBanner.DesiredSize.Height);
+        if (bannerWidth <= 0)
+        {
+            bannerWidth = 460;
+        }
+        if (bannerHeight <= 0)
+        {
+            bannerHeight = 36;
+        }
+
+        DrawingRectangle workArea;
+        if (GetPhysicalCursorPos(out var cursorPt))
+        {
+            (_, workArea) = GetMonitorAreasPhysicalRect(cursorPt.x, cursorPt.y);
+        }
+        else
+        {
+            (_, workArea) = GetMonitorAreasPhysicalRect(0, 0);
+        }
+
+        var monitorUiRect = MapPhysicalScreenBoundsToUi(workArea);
+        var pos = ComputeHintBannerPosition(monitorUiRect, bannerWidth, bannerHeight);
+        Canvas.SetLeft(HintBanner, pos.X);
+        Canvas.SetTop(HintBanner, pos.Y);
+    }
+
+    internal static WpfPoint ComputeHintBannerPosition(
+        Rect monitorUiRect,
+        double bannerWidth,
+        double bannerHeight)
+    {
+        const double margin = 12;
+        const double topOffset = 18;
+
+        double maxLeft = Math.Max(monitorUiRect.Left + margin, monitorUiRect.Right - bannerWidth - margin);
+        double left = Math.Clamp(
+            monitorUiRect.Left + (monitorUiRect.Width - bannerWidth) * 0.5,
+            monitorUiRect.Left + margin,
+            maxLeft);
+
+        double maxTop = Math.Max(monitorUiRect.Top + margin, monitorUiRect.Bottom - bannerHeight - margin);
+        double top = Math.Clamp(monitorUiRect.Top + topOffset, monitorUiRect.Top + margin, maxTop);
+
+        return new WpfPoint(left, top);
     }
 
     private void OnClosed(object? sender, EventArgs e)

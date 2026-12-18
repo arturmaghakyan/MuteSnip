@@ -485,21 +485,20 @@
             </TextBox>
         </Canvas>
 
-        <!-- Compact hint pill -->
-        <Border x:Name="HintBanner"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Top"
-                Margin="0,18,0,0"
-                Background="#E60F172A"
-                BorderBrush="#334155"
-                BorderThickness="1"
-                CornerRadius="8"
-                Padding="14,8"
-                IsHitTestVisible="False">
-            <TextBlock Text="Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
-                       Foreground="#F8FAFC"
-                       FontFamily="Segoe UI"
-                       FontSize="13" />
-        </Border>
+        <!-- Compact hint pill positioned on the active monitor -->
+        <Canvas x:Name="HintCanvas" IsHitTestVisible="False">
+            <Border x:Name="HintBanner"
+                    Background="#E60F172A"
+                    BorderBrush="#334155"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,8"
+                    IsHitTestVisible="False">
+                <TextBlock Text="Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
+                           Foreground="#F8FAFC"
+                           FontFamily="Segoe UI"
+                           FontSize="13" />
+            </Border>
+        </Canvas>
     </Grid>
 </Window>

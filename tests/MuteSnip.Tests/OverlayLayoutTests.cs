@@ -237,6 +237,47 @@ public class OverlayLayoutTests
             OverlayWindow.FormatAutoBlurButtonText(isScanning, needsRescan, hasScanned, piiTotal, piiEnabled));
     }
 
+    [Fact]
+    public void ComputeHintBannerPosition_SingleMonitor_CentersNearTop()
+    {
+        var monitor = new Rect(0, 0, 1920, 1032);
+
+        var pos = OverlayWindow.ComputeHintBannerPosition(monitor, bannerWidth: 460, bannerHeight: 36);
+
+        Assert.Equal(730, pos.X);
+        Assert.Equal(18, pos.Y);
+    }
+
+    [Fact]
+    public void ComputeHintBannerPosition_DualMonitor_CentersWithinActiveMonitorWithoutSplittingBezel()
+    {
+        // Left monitor [0..1920], right monitor [1920..3840]
+        var leftMonitor = new Rect(0, 0, 1920, 1032);
+        var rightMonitor = new Rect(1920, 0, 1920, 1032);
+        const double bannerWidth = 460;
+        const double bannerHeight = 36;
+
+        var leftPos = OverlayWindow.ComputeHintBannerPosition(leftMonitor, bannerWidth, bannerHeight);
+        var rightPos = OverlayWindow.ComputeHintBannerPosition(rightMonitor, bannerWidth, bannerHeight);
+
+        Assert.True(leftMonitor.Contains(new Rect(leftPos.X, leftPos.Y, bannerWidth, bannerHeight)));
+        Assert.Equal(730, leftPos.X);
+
+        Assert.True(rightMonitor.Contains(new Rect(rightPos.X, rightPos.Y, bannerWidth, bannerHeight)));
+        Assert.Equal(1920 + 730, rightPos.X);
+    }
+
+    [Fact]
+    public void ComputeHintBannerPosition_NarrowMonitor_ClampsInsideWorkArea()
+    {
+        var narrowMonitor = new Rect(1920, 40, 400, 300);
+
+        var pos = OverlayWindow.ComputeHintBannerPosition(narrowMonitor, bannerWidth: 460, bannerHeight: 36);
+
+        Assert.Equal(1932, pos.X);
+        Assert.Equal(58, pos.Y);
+    }
+
     private static PiiMatch MakePiiMatch(int x, int y, int width, int height, string category) =>
         new(category, "sample", new DrawingRectangle(x, y, width, height));
 }

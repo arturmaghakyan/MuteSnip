@@ -80,3 +80,6 @@
 
 ### v1.2 (Planned)
 - [ ] Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints (local/on-premise models first; cloud strictly opt-in and off by default).
+
+### v2.0 (Planned)
+- [ ] Cross-platform **macOS** support with native on-device OCR and Homebrew distribution.
