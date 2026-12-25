@@ -606,4 +606,17 @@ public sealed class CliAndHeadlessTests
             TryDeleteDir(tempDir);
         }
     }
+
+    [Fact]
+    public void ShouldExcludeMatch_RespectsOverlapThreshold()
+    {
+        var match = new Rectangle(100, 100, 100, 20);
+
+        Assert.True(HeadlessCapturePipeline.ShouldExcludeMatch(match, new[] { new Rectangle(100, 100, 100, 20) }));
+        Assert.True(HeadlessCapturePipeline.ShouldExcludeMatch(match, new[] { new Rectangle(110, 100, 40, 20) }));
+        // A tiny 1x1 box inside a large PII match must NOT suppress the entire match.
+        Assert.False(HeadlessCapturePipeline.ShouldExcludeMatch(match, new[] { new Rectangle(120, 105, 1, 1) }));
+        Assert.False(HeadlessCapturePipeline.ShouldExcludeMatch(match, new[] { new Rectangle(198, 100, 50, 20) }));
+        Assert.False(HeadlessCapturePipeline.ShouldExcludeMatch(match, new[] { new Rectangle(300, 300, 50, 20) }));
+    }
 }

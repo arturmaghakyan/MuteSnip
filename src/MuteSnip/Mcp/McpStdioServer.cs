@@ -18,6 +18,9 @@ public sealed class McpStdioServer
     public const string DefaultProtocolVersion = "2024-11-05";
     public const int DefaultMaxImageDimension = 1920;
     public const int MaxAllowedImageDimension = 4096;
+    public const int DefaultMaxOcrBoxes = 200;
+    public const int MaxAllowedOcrBoxes = 500;
+    public const int MaxRedactionBoxesPerCall = 200;
 
     private static readonly JsonSerializerOptions CompactJsonOptions = new()
     {
@@ -263,6 +266,7 @@ public sealed class McpStdioServer
             {
                 "capture_screen" => await ExecuteCaptureScreenAsync(arguments, stderr, cancellationToken).ConfigureAwait(false),
                 "redact_image" => await ExecuteRedactImageAsync(arguments, stderr, cancellationToken).ConfigureAwait(false),
+                "inspect_ocr_boxes" => await ExecuteInspectOcrBoxesAsync(arguments, stderr, cancellationToken).ConfigureAwait(false),
                 "get_qa_context" => ExecuteGetQaContext(arguments),
                 "list_monitors" => ExecuteListMonitors(),
                 "list_windows" => ExecuteListWindows(arguments),
@@ -410,8 +414,24 @@ public sealed class McpStdioServer
             return BuildToolError(inputPathError);
         }
 
+        if (!TryParseExtraBoxes(args, out var extraBoxes, out string extraBoxesError))
+        {
+            return BuildToolError(extraBoxesError);
+        }
+
+        if (!TryParseExcludeBoxes(args, out var excludeBoxes, out string excludeBoxesError))
+        {
+            return BuildToolError(excludeBoxesError);
+        }
+
         var settings = _settingsProvider();
         var mcp = settings.Mcp ?? new McpSettings();
+
+        if (excludeBoxes.Count > 0 && !mcp.AllowUnredacted)
+        {
+            return BuildToolError(
+                "Parameter 'exclude_boxes' is disabled by policy (Mcp.AllowUnredacted=false in settings.json). Enable 'Allow unredacted capture' in Settings -> MCP to override auto-detected PII boxes.");
+        }
 
         bool? requestedAutoBlur = GetBool(args, "auto_blur");
         var (effectiveAutoBlur, enforcedByPolicy) = ResolveEffectiveAutoBlur(mcp, requestedAutoBlur);
@@ -419,6 +439,11 @@ public sealed class McpStdioServer
         if (!effectiveAutoBlur)
         {
             await stderr.WriteLineAsync("[MuteSnip MCP] Unredacted redact_image served (AllowUnredacted=true in settings.json).").ConfigureAwait(false);
+        }
+
+        if (excludeBoxes.Count > 0)
+        {
+            await stderr.WriteLineAsync($"[MuteSnip MCP] redact_image exclude_boxes ({excludeBoxes.Count}) applied (AllowUnredacted=true in settings.json).").ConfigureAwait(false);
         }
 
         string styleStr = GetString(args, "redaction_style") ?? mcp.DefaultRedactionStyle;
@@ -454,11 +479,119 @@ public sealed class McpStdioServer
             RedactionStyle = redactionStyle,
             IncludeFooter = false,
             CollectContext = false,
-            Settings = settings
+            Settings = settings,
+            ExtraBlurBoxes = extraBoxes.Count > 0 ? extraBoxes : null,
+            ExcludeBlurBoxes = excludeBoxes.Count > 0 ? excludeBoxes : null
         };
 
         var result = await _pipeline.ExecuteAsync(request, cancellationToken).ConfigureAwait(false);
         return BuildCaptureToolResponse(result, enforcedByPolicy);
+    }
+
+    private async Task<JsonObject> ExecuteInspectOcrBoxesAsync(
+        JsonObject args,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
+    {
+        string? inputPath = GetString(args, "input_path");
+        if (string.IsNullOrWhiteSpace(inputPath))
+        {
+            return BuildToolError("Missing required parameter 'input_path'.");
+        }
+        if (!TryValidateLocalImagePath(inputPath, isOutput: false, out string inputPathError))
+        {
+            return BuildToolError(inputPathError);
+        }
+
+        bool includeText = GetBool(args, "include_text") ?? true;
+        int maxBoxes = Math.Clamp(GetInt(args, "max_boxes") ?? DefaultMaxOcrBoxes, 1, MaxAllowedOcrBoxes);
+
+        var settings = _settingsProvider();
+        var mcp = settings.Mcp ?? new McpSettings();
+        bool maskPiiText = !mcp.AllowUnredacted;
+
+        var inspection = await _pipeline
+            .InspectImageOcrAsync(inputPath, settings, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!maskPiiText && inspection.AutoPiiBoxes.Count > 0)
+        {
+            await stderr.WriteLineAsync("[MuteSnip MCP] Unmasked inspect_ocr_boxes served (AllowUnredacted=true in settings.json).").ConfigureAwait(false);
+        }
+
+        var boxes = new List<object>(Math.Min(maxBoxes, 64));
+        var safeLines = new List<string>(inspection.DeduplicatedLines.Count);
+        int totalBoxes = 0;
+
+        foreach (var line in inspection.DeduplicatedLines)
+        {
+            var rowWords = new List<string>(line.Words.Count);
+            foreach (var word in line.Words)
+            {
+                string? autoPiiCategory = FindOverlappingPiiCategory(word.Bounds, inspection.AutoPiiBoxes);
+                string safeText = maskPiiText && autoPiiCategory is not null
+                    ? "[REDACTED]"
+                    : word.Text;
+
+                rowWords.Add(safeText);
+                totalBoxes++;
+
+                if (boxes.Count < maxBoxes)
+                {
+                    boxes.Add(new
+                    {
+                        id = totalBoxes,
+                        text = safeText,
+                        x = word.Bounds.X,
+                        y = word.Bounds.Y,
+                        width = word.Bounds.Width,
+                        height = word.Bounds.Height,
+                        autoPiiCategory
+                    });
+                }
+            }
+
+            if (rowWords.Count > 0)
+            {
+                safeLines.Add(string.Join(" ", rowWords));
+            }
+        }
+
+        var autoPiiBoxes = inspection.AutoPiiBoxes.Select(static m => new
+        {
+            x = m.Bounds.X,
+            y = m.Bounds.Y,
+            width = m.Bounds.Width,
+            height = m.Bounds.Height,
+            category = m.Category
+        }).ToList();
+
+        var payload = new
+        {
+            imageWidth = inspection.Width,
+            imageHeight = inspection.Height,
+            piiTextMasked = maskPiiText,
+            totalBoxes,
+            returnedBoxes = boxes.Count,
+            truncated = totalBoxes > boxes.Count,
+            autoPiiCount = inspection.AutoPiiBoxes.Count,
+            extractedText = includeText ? string.Join(Environment.NewLine, safeLines) : null,
+            boxes,
+            autoPiiBoxes,
+            warnings = inspection.Warnings
+        };
+
+        return new JsonObject
+        {
+            ["content"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = JsonSerializer.Serialize(payload, PrettyJsonOptions)
+                }
+            }
+        };
     }
 
     private JsonObject ExecuteGetQaContext(JsonObject args)
@@ -575,6 +708,8 @@ public sealed class McpStdioServer
             redactionStyle = result.RedactionStyle.ToString().ToLowerInvariant(),
             piiRedactedCount = result.PiiRedactedCount,
             piiCategories = result.PiiCategories,
+            extraBoxesApplied = result.ExtraBoxesApplied,
+            autoMatchesExcluded = result.AutoMatchesExcluded,
             warnings = result.Warnings,
             context = result.Context is null
                 ? null
@@ -717,7 +852,7 @@ public sealed class McpStdioServer
             new JsonObject
             {
                 ["name"] = "redact_image",
-                ["description"] = "Run on-device Windows OCR + MuteSnip PII/secret redaction (including custom company rules in settings.json) on an existing local PNG/image file.",
+                ["description"] = "Run on-device Windows OCR + MuteSnip PII/secret redaction (including custom company rules in settings.json) on an existing local PNG/image file. Supports Vision-assisted refinement via extra_boxes (additional rectangles to redact) and exclude_boxes (suppress false-positive auto-blur boxes when Mcp.AllowUnredacted=true).",
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
@@ -744,6 +879,43 @@ public sealed class McpStdioServer
                             ["type"] = "boolean",
                             ["description"] = "Request PII auto-redaction (default: true; false requires Mcp.AllowUnredacted=true in local settings.json)."
                         },
+                        ["extra_boxes"] = new JsonObject
+                        {
+                            ["type"] = "array",
+                            ["maxItems"] = MaxRedactionBoxesPerCall,
+                            ["description"] = "Optional additional pixel rectangles to redact (e.g., NDA terms, logos, or missed items identified by a Vision LLM via inspect_ocr_boxes).",
+                            ["items"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["x"] = new JsonObject { ["type"] = "integer" },
+                                    ["y"] = new JsonObject { ["type"] = "integer" },
+                                    ["width"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+                                    ["height"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+                                    ["label"] = new JsonObject { ["type"] = "string", ["description"] = "Optional category label (default: 'Vision/Manual')." }
+                                },
+                                ["required"] = new JsonArray("x", "y", "width", "height")
+                            }
+                        },
+                        ["exclude_boxes"] = new JsonObject
+                        {
+                            ["type"] = "array",
+                            ["maxItems"] = MaxRedactionBoxesPerCall,
+                            ["description"] = "Optional pixel rectangles where auto-detected PII boxes should be suppressed (for false positives). Requires Mcp.AllowUnredacted=true in settings.json.",
+                            ["items"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["x"] = new JsonObject { ["type"] = "integer" },
+                                    ["y"] = new JsonObject { ["type"] = "integer" },
+                                    ["width"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+                                    ["height"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 }
+                                },
+                                ["required"] = new JsonArray("x", "y", "width", "height")
+                            }
+                        },
                         ["return_image"] = new JsonObject
                         {
                             ["type"] = "boolean",
@@ -755,6 +927,36 @@ public sealed class McpStdioServer
                             ["minimum"] = 64,
                             ["maximum"] = MaxAllowedImageDimension,
                             ["description"] = "Max width/height in pixels for returned base64 PNG (default: 1920)."
+                        }
+                    },
+                    ["required"] = new JsonArray("input_path")
+                }
+            },
+            new JsonObject
+            {
+                ["name"] = "inspect_ocr_boxes",
+                ["description"] = "Run on-device Windows OCR on a local image and return image dimensions, deduplicated word bounding boxes with auto-detected PII categories, and clean reading-order text. Designed for 2-step Vision-assisted redaction paired with redact_image(extra_boxes/exclude_boxes). Fail-closed: auto-detected PII text is replaced with '[REDACTED]' unless Mcp.AllowUnredacted=true.",
+                ["inputSchema"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject
+                    {
+                        ["input_path"] = new JsonObject
+                        {
+                            ["type"] = "string",
+                            ["description"] = "Path to the local image file to inspect."
+                        },
+                        ["include_text"] = new JsonObject
+                        {
+                            ["type"] = "boolean",
+                            ["description"] = "Include reading-order extracted text (default: true; PII words are masked as '[REDACTED]' when Mcp.AllowUnredacted=false)."
+                        },
+                        ["max_boxes"] = new JsonObject
+                        {
+                            ["type"] = "integer",
+                            ["minimum"] = 1,
+                            ["maximum"] = MaxAllowedOcrBoxes,
+                            ["description"] = "Maximum number of word boxes to return (default: 200, max: 500)."
                         }
                     },
                     ["required"] = new JsonArray("input_path")
@@ -887,6 +1089,134 @@ public sealed class McpStdioServer
         }
 
         error = string.Empty;
+        return true;
+    }
+
+    internal static string? FindOverlappingPiiCategory(Rectangle wordBounds, IReadOnlyList<AutoPiiBox> matches)
+    {
+        if (wordBounds.Width <= 0 || wordBounds.Height <= 0 || matches.Count == 0)
+        {
+            return null;
+        }
+
+        // Fail-closed: mask any word with a non-trivial overlap (>=2px in both axes) with a detected PII box.
+        foreach (var match in matches)
+        {
+            var inter = Rectangle.Intersect(wordBounds, match.Bounds);
+            if (inter.Width >= 2 && inter.Height >= 2)
+            {
+                return match.Category;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryParseExtraBoxes(
+        JsonObject args,
+        out List<ManualBlurBox> boxes,
+        out string error)
+    {
+        boxes = [];
+        error = string.Empty;
+
+        if (!args.TryGetPropertyValue("extra_boxes", out var node) || node is null)
+        {
+            return true;
+        }
+
+        if (node is not JsonArray array)
+        {
+            error = "Parameter 'extra_boxes' must be an array of { x, y, width, height, label? } objects.";
+            return false;
+        }
+
+        if (array.Count > MaxRedactionBoxesPerCall)
+        {
+            error = $"Parameter 'extra_boxes' exceeds the maximum of {MaxRedactionBoxesPerCall} boxes per call.";
+            return false;
+        }
+
+        for (int i = 0; i < array.Count; i++)
+        {
+            if (array[i] is not JsonObject obj
+                || !TryReadPositiveRectangle(obj, out var rect))
+            {
+                error = $"Invalid box at 'extra_boxes[{i}]'. Expected integer x, y and positive width, height.";
+                return false;
+            }
+
+            string? label = GetString(obj, "label");
+            if (label is not null && label.Length > 64)
+            {
+                label = label[..64];
+            }
+
+            boxes.Add(new ManualBlurBox(rect, label));
+        }
+
+        return true;
+    }
+
+    private static bool TryParseExcludeBoxes(
+        JsonObject args,
+        out List<Rectangle> boxes,
+        out string error)
+    {
+        boxes = [];
+        error = string.Empty;
+
+        if (!args.TryGetPropertyValue("exclude_boxes", out var node) || node is null)
+        {
+            return true;
+        }
+
+        if (node is not JsonArray array)
+        {
+            error = "Parameter 'exclude_boxes' must be an array of { x, y, width, height } objects.";
+            return false;
+        }
+
+        if (array.Count > MaxRedactionBoxesPerCall)
+        {
+            error = $"Parameter 'exclude_boxes' exceeds the maximum of {MaxRedactionBoxesPerCall} boxes per call.";
+            return false;
+        }
+
+        for (int i = 0; i < array.Count; i++)
+        {
+            if (array[i] is not JsonObject obj
+                || !TryReadPositiveRectangle(obj, out var rect))
+            {
+                error = $"Invalid box at 'exclude_boxes[{i}]'. Expected integer x, y and positive width, height.";
+                return false;
+            }
+
+            boxes.Add(rect);
+        }
+
+        return true;
+    }
+
+    private const int MaxBoxCoordinateMagnitude = 100_000;
+
+    private static bool TryReadPositiveRectangle(JsonObject obj, out Rectangle rect)
+    {
+        int? x = GetInt(obj, "x");
+        int? y = GetInt(obj, "y");
+        int? w = GetInt(obj, "width");
+        int? h = GetInt(obj, "height");
+        if (x is null || y is null || w is null || h is null
+            || Math.Abs(x.Value) > MaxBoxCoordinateMagnitude
+            || Math.Abs(y.Value) > MaxBoxCoordinateMagnitude
+            || w.Value <= 0 || w.Value > MaxBoxCoordinateMagnitude
+            || h.Value <= 0 || h.Value > MaxBoxCoordinateMagnitude)
+        {
+            rect = Rectangle.Empty;
+            return false;
+        }
+
+        rect = new Rectangle(x.Value, y.Value, w.Value, h.Value);
         return true;
     }
 

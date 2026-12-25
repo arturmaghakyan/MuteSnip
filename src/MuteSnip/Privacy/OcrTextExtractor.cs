@@ -6,9 +6,20 @@ public static class OcrTextExtractor
 {
     public static string ExtractReadableText(IReadOnlyList<OcrLineBox>? lines)
     {
-        if (lines is null || lines.Count == 0)
+        var deduplicatedLines = ExtractDeduplicatedLines(lines);
+        if (deduplicatedLines.Count == 0)
         {
             return string.Empty;
+        }
+
+        return string.Join(Environment.NewLine, deduplicatedLines.Select(static line => line.Text));
+    }
+
+    public static IReadOnlyList<OcrLineBox> ExtractDeduplicatedLines(IReadOnlyList<OcrLineBox>? lines)
+    {
+        if (lines is null || lines.Count == 0)
+        {
+            return Array.Empty<OcrLineBox>();
         }
 
         var candidates = new List<WordCandidate>();
@@ -39,7 +50,7 @@ public static class OcrTextExtractor
 
         if (candidates.Count == 0)
         {
-            return string.Empty;
+            return Array.Empty<OcrLineBox>();
         }
 
         // Highest-quality word wins when multiple OCR passes / languages overlap at the same box.
@@ -118,14 +129,16 @@ public static class OcrTextExtractor
 
         rows.Sort(static (a, b) => a.AverageTop.CompareTo(b.AverageTop));
 
-        var outputLines = new List<string>(rows.Count);
+        var outputLines = new List<OcrLineBox>(rows.Count);
         foreach (var row in rows)
         {
             row.Words.Sort(static (a, b) => a.Bounds.Left.CompareTo(b.Bounds.Left));
-            outputLines.Add(string.Join(" ", row.Words.Select(static w => w.Text)));
+            var words = row.Words.Select(static w => new OcrWordBox(w.Text, w.Bounds)).ToList();
+            string rowText = string.Join(" ", words.Select(static w => w.Text));
+            outputLines.Add(new OcrLineBox(rowText, words));
         }
 
-        return string.Join(Environment.NewLine, outputLines);
+        return outputLines;
     }
 
     private static int ComputeWordQualityScore(string text, Rectangle bounds)
