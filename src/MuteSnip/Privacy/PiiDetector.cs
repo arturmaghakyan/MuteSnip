@@ -159,7 +159,9 @@ public static partial class PiiDetector
         "номер карты", "держатель карты", "владелец карты", "срок действия", "действительна до",
         "card number", "cardholder", "card holder", "expire date", "expiry date", "expiration date",
         "exp date", "valid thru", "cvv", "cvc", "cvv2", "cvc2", "csc", "csc2", "security code",
-        "email", "e-mail", "phone number", "ssn", "iban", "account number", "password"
+        "email", "e-mail", "phone", "phone number", "ssn", "iban", "account number", "password",
+        "first name", "last name", "middle name", "full name", "surname",
+        "фамилия", "имя", "отчество", "фио", "телефон", "мобильный телефон"
     };
 
     public static IReadOnlyList<PiiMatch> Detect(
@@ -1731,6 +1733,19 @@ public static partial class PiiDetector
     {
         string trimmed = raw.Trim();
 
+        // Strip leading database-grid column type icon prefixes (e.g. "A-Z ", "[A-Z] ", "ABC ", "123 ", "# ")
+        // only when followed by a letter so standalone values like "ABC" or "123" stay intact.
+        for (int i = 0; i < 2; i++)
+        {
+            string stripped = DbGridIconPrefixRegex().Replace(trimmed, string.Empty);
+            if (stripped.Length == trimmed.Length)
+            {
+                break;
+            }
+
+            trimmed = stripped;
+        }
+
         while (true)
         {
             string previous = trimmed;
@@ -1757,7 +1772,8 @@ public static partial class PiiDetector
             }
         }
 
-        trimmed = MultipleSpacesRegex().Replace(trimmed, " ");
+        trimmed = trimmed.Replace('_', ' ');
+        trimmed = MultipleSpacesRegex().Replace(trimmed, " ").Trim();
 
         // Normalize homoglyphs per space/hyphen-delimited sub-token. A token containing a
         // Latin-only letter (e.g. the "I" in "API") is Latin; otherwise a Cyrillic token may
@@ -2197,4 +2213,7 @@ public static partial class PiiDetector
 
     [GeneratedRegex(@"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$", RegexOptions.None, 250)]
     private static partial Regex SnakeCaseIdentifierRegex();
+
+    [GeneratedRegex(@"^\s*(?:[\[\(]?(?:a[-–—]?z|a2|abc|123|#)[\]\)]?)(?:\s*[|:]\s*|\s+)(?=[\p{L}])", RegexOptions.IgnoreCase, 250)]
+    private static partial Regex DbGridIconPrefixRegex();
 }

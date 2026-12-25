@@ -59,8 +59,13 @@ public partial class OverlayWindow : Window
     private bool _isScanningPii;
     private bool _hasScannedPii;
     private bool _needsPiiRescan;
+    private IReadOnlyList<OcrLineBox>? _cachedOcrLines;
+    private int _ocrCacheGeneration;
+    private bool _isExtractingOcrText;
     private CancellationTokenSource? _autoBlurCts;
+    private CancellationTokenSource? _ocrTextCts;
     private DispatcherTimer? _mdFeedbackTimer;
+    private DispatcherTimer? _ocrTextFeedbackTimer;
 
     private WpfPoint _startPoint;
     private bool _isSelecting;
@@ -213,13 +218,32 @@ public partial class OverlayWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
-        _autoBlurCts?.Cancel();
-        _autoBlurCts?.Dispose();
-        _autoBlurCts = null;
+        InvalidateOcrCache();
         _mdFeedbackTimer?.Stop();
         _mdFeedbackTimer = null;
         _baseCroppedBitmap?.Dispose();
         _baseCroppedBitmap = null;
+    }
+
+    private void InvalidateOcrCache()
+    {
+        _ocrCacheGeneration++;
+        _cachedOcrLines = null;
+        _autoBlurCts?.Cancel();
+        _autoBlurCts?.Dispose();
+        _autoBlurCts = null;
+        _isScanningPii = false;
+        _ocrTextCts?.Cancel();
+        _ocrTextCts?.Dispose();
+        _ocrTextCts = null;
+        _isExtractingOcrText = false;
+        _ocrTextFeedbackTimer?.Stop();
+        _ocrTextFeedbackTimer = null;
+        CopyTextOcrButton.IsEnabled = true;
+        CopyTextOcrText.Text = "Copy Text — OCR (E)";
+        CopyTextOcrButton.BorderBrush = WpfBrushes.Transparent;
+        CopyTextOcrButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+        CopySplitGroup.BorderBrush = WpfBrushes.Transparent;
     }
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -313,6 +337,13 @@ public partial class OverlayWindow : Window
             return;
         }
 
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.C)
+        {
+            _ = CopyOcrTextToClipboardAsync();
+            e.Handled = true;
+            return;
+        }
+
         if (modifiers == ModifierKeys.Control)
         {
             switch (e.Key)
@@ -391,6 +422,10 @@ public partial class OverlayWindow : Window
                     break;
                 case Key.M:
                     CopyMarkdownToClipboard();
+                    e.Handled = true;
+                    break;
+                case Key.E:
+                    _ = CopyOcrTextToClipboardAsync();
                     e.Handled = true;
                     break;
                 case Key.P:
@@ -536,10 +571,12 @@ public partial class OverlayWindow : Window
             HighlighterToolButton,
             TextToolButton,
             StyleMenuButton,
-            PiiMenuButton,
-            QaMenuButton,
+            PiiQuickActionButton,
+            PiiDropdownButton,
+            QaFooterQuickButton,
             UndoButton,
             CopyButton,
+            CopyDropdownButton,
             SaveButton,
             CancelButton,
             RectToolButton,
@@ -557,7 +594,8 @@ public partial class OverlayWindow : Window
             AutoBlurButton,
             RedactionStyleButton,
             ToggleBlurButton,
-            ToggleFooterButton,
+            CopyImageMenuButton,
+            CopyTextOcrButton,
             CopyMarkdownButton
         ];
 
@@ -664,14 +702,14 @@ public partial class OverlayWindow : Window
         ShapesPopup.Visibility = Visibility.Collapsed;
         StylePopup.Visibility = Visibility.Collapsed;
         PiiPopup.Visibility = Visibility.Collapsed;
-        QaPopup.Visibility = Visibility.Collapsed;
+        CopyPopup.Visibility = Visibility.Collapsed;
     }
 
     private bool HasOpenToolbarPopup() =>
         ShapesPopup.Visibility == Visibility.Visible
         || StylePopup.Visibility == Visibility.Visible
         || PiiPopup.Visibility == Visibility.Visible
-        || QaPopup.Visibility == Visibility.Visible;
+        || CopyPopup.Visibility == Visibility.Visible;
 
     private void PositionToolbarPopup(Border popup, FrameworkElement anchor)
     {
@@ -747,7 +785,7 @@ public partial class OverlayWindow : Window
             || ShapesPopup.IsMouseOver
             || StylePopup.IsMouseOver
             || PiiPopup.IsMouseOver
-            || QaPopup.IsMouseOver)
+            || CopyPopup.IsMouseOver)
         {
             return;
         }
@@ -1084,6 +1122,7 @@ public partial class OverlayWindow : Window
             _needsPiiRescan = true;
         }
         _baseCroppedBitmap?.Dispose();
+        InvalidateOcrCache();
         _baseCroppedBitmap = _capturedScreen.Image.Clone(_selectionPhysicalRect, _capturedScreen.Image.PixelFormat);
         _context = _context.WithSelectionSize(_selectionPhysicalRect.Width, _selectionPhysicalRect.Height);
 
@@ -1153,6 +1192,7 @@ public partial class OverlayWindow : Window
         UpdateSelectionVisuals(uiRect, _selectionPhysicalRect);
 
         _baseCroppedBitmap?.Dispose();
+        InvalidateOcrCache();
         _baseCroppedBitmap = _capturedScreen.Image.Clone(_selectionPhysicalRect, _capturedScreen.Image.PixelFormat);
         _context = _context.WithSelectionSize(_selectionPhysicalRect.Width, _selectionPhysicalRect.Height);
 
@@ -1790,6 +1830,7 @@ public partial class OverlayWindow : Window
             ToggleBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36));
         }
 
+        var defaultFg = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
         if (_isScanningPii)
         {
             AutoBlurText.Text = FormatAutoBlurButtonText(
@@ -1799,10 +1840,15 @@ public partial class OverlayWindow : Window
                 _annotations.AutoBlurRegionCount,
                 _annotations.EnabledAutoBlurRegionCount);
             AutoBlurButton.IsEnabled = false;
+            PiiQuickActionButton.IsEnabled = false;
+            PiiSplitGroup.BorderBrush = activeBorder;
+            PiiMenuButtonText.Foreground = defaultFg;
+            PiiShieldIcon.Stroke = defaultFg;
         }
         else
         {
             AutoBlurButton.IsEnabled = true;
+            PiiQuickActionButton.IsEnabled = true;
             int piiTotal = _annotations.AutoBlurRegionCount;
             int piiEnabled = _annotations.EnabledAutoBlurRegionCount;
             AutoBlurText.Text = FormatAutoBlurButtonText(
@@ -1814,62 +1860,80 @@ public partial class OverlayWindow : Window
 
             if (_needsPiiRescan)
             {
+                var rescanFg = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
+                const string rescanHint = "PII Auto-Blur (P) — Selection resized; click to re-scan";
                 AutoBlurButton.BorderBrush = activeBorder;
-                AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
-                SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Selection resized; click to re-scan");
+                AutoBlurButton.Foreground = rescanFg;
+                PiiSplitGroup.BorderBrush = activeBorder;
+                PiiMenuButtonText.Foreground = rescanFg;
+                PiiShieldIcon.Stroke = rescanFg;
+                SetHintText(AutoBlurButton, rescanHint);
+                SetHintText(PiiQuickActionButton, rescanHint);
             }
             else if (piiTotal > 0)
             {
                 if (piiEnabled > 0)
                 {
-                    AutoBlurButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(34, 197, 94));
-                    AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
-                    SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Hide auto-detected PII blur regions");
+                    var foundBorder = new SolidColorBrush(WpfColor.FromRgb(34, 197, 94));
+                    var foundFg = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
+                    const string foundHint = "PII Auto-Blur (P) — Hide auto-detected PII blur regions";
+                    AutoBlurButton.BorderBrush = foundBorder;
+                    AutoBlurButton.Foreground = foundFg;
+                    PiiSplitGroup.BorderBrush = foundBorder;
+                    PiiMenuButtonText.Foreground = foundFg;
+                    PiiShieldIcon.Stroke = foundFg;
+                    SetHintText(AutoBlurButton, foundHint);
+                    SetHintText(PiiQuickActionButton, foundHint);
                 }
                 else
                 {
-                    AutoBlurButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
-                    AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36));
-                    SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Show auto-detected PII blur regions");
+                    var pausedBorder = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
+                    var pausedFg = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36));
+                    const string pausedHint = "PII Auto-Blur (P) — Show auto-detected PII blur regions";
+                    AutoBlurButton.BorderBrush = pausedBorder;
+                    AutoBlurButton.Foreground = pausedFg;
+                    PiiSplitGroup.BorderBrush = pausedBorder;
+                    PiiMenuButtonText.Foreground = pausedFg;
+                    PiiShieldIcon.Stroke = pausedFg;
+                    SetHintText(AutoBlurButton, pausedHint);
+                    SetHintText(PiiQuickActionButton, pausedHint);
                 }
             }
             else if (_hasScannedPii)
             {
+                const string emptyHint = "PII Auto-Blur (P) — Nothing found; click to re-scan";
                 AutoBlurButton.BorderBrush = WpfBrushes.Transparent;
-                AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
-                SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Nothing found; click to re-scan");
+                AutoBlurButton.Foreground = defaultFg;
+                PiiSplitGroup.BorderBrush = WpfBrushes.Transparent;
+                PiiMenuButtonText.Foreground = defaultFg;
+                PiiShieldIcon.Stroke = defaultFg;
+                SetHintText(AutoBlurButton, emptyHint);
+                SetHintText(PiiQuickActionButton, emptyHint);
             }
             else
             {
+                const string idleHint = "PII Auto-Blur (P) — Detect & blur sensitive data locally via OCR";
                 AutoBlurButton.BorderBrush = WpfBrushes.Transparent;
-                AutoBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
-                SetHintText(AutoBlurButton, "PII Auto-Blur (P) — Detect & blur sensitive data locally via OCR");
+                AutoBlurButton.Foreground = defaultFg;
+                PiiSplitGroup.BorderBrush = WpfBrushes.Transparent;
+                PiiMenuButtonText.Foreground = defaultFg;
+                PiiShieldIcon.Stroke = defaultFg;
+                SetHintText(AutoBlurButton, idleHint);
+                SetHintText(PiiQuickActionButton, idleHint);
             }
         }
 
         PiiMenuButtonText.Text = AutoBlurText.Text;
 
         string contextSummary = ContextFormatter.FormatTooltipSummary(_context);
-        ToggleFooterText.Text = _includeContextFooter ? "QA Footer: ON" : "QA Footer: OFF";
-        SetToolButtonActive(QaMenuButton, _includeContextFooter, activeBg, activeBorder);
-        QaMenuButton.Foreground = _includeContextFooter
+        SetToolButtonActive(QaFooterQuickButton, _includeContextFooter, activeBg, activeBorder);
+        QaFooterQuickButton.Foreground = _includeContextFooter
             ? new SolidColorBrush(WpfColor.FromRgb(248, 250, 252))
-            : new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
-        if (_includeContextFooter)
-        {
-            ToggleFooterButton.Background = activeBg;
-            ToggleFooterButton.BorderBrush = activeBorder;
-            ToggleFooterButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(248, 250, 252));
-        }
-        else
-        {
-            ToggleFooterButton.Background = WpfBrushes.Transparent;
-            ToggleFooterButton.BorderBrush = WpfBrushes.Transparent;
-            ToggleFooterButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
-        }
+            : defaultFg;
 
-        SetHintText(ToggleFooterButton, $"QA Footer (F) — Append OS, app & sanitized URL bar\n\n{contextSummary}");
-        SetHintText(CopyMarkdownButton, $"Copy Markdown (M) — Copy environment block for bug reports\n\n{contextSummary}");
+        string footerState = _includeContextFooter ? "ON" : "OFF";
+        SetHintText(QaFooterQuickButton, $"QA Footer: {footerState} (F) — Append OS, app & sanitized URL bar\n\n{contextSummary}");
+        SetHintText(CopyMarkdownButton, $"Copy QA Markdown (M) — Copy environment block for bug reports\n\n{contextSummary}");
 
         UpdateColorSwatchSelection(ColorRedButton, "#EF4444");
         UpdateColorSwatchSelection(ColorAmberButton, "#F59E0B");
@@ -2136,22 +2200,40 @@ public partial class OverlayWindow : Window
         var cts = new CancellationTokenSource();
         _autoBlurCts = cts;
         var token = cts.Token;
+        int generation = _ocrCacheGeneration;
 
         _isScanningPii = true;
         UpdateToolbarState();
 
         try
         {
-            using var scanBitmap = (Bitmap)_baseCroppedBitmap.Clone();
-            var lines = await Task.Run(() => _ocrService.RecognizeAsync(scanBitmap), token);
-            if (token.IsCancellationRequested || !IsLoaded)
+            IReadOnlyList<OcrLineBox> lines;
+            int width;
+            int height;
+
+            if (_cachedOcrLines is not null)
             {
-                return;
+                lines = _cachedOcrLines;
+                width = _baseCroppedBitmap.Width;
+                height = _baseCroppedBitmap.Height;
+            }
+            else
+            {
+                using var scanBitmap = (Bitmap)_baseCroppedBitmap.Clone();
+                width = scanBitmap.Width;
+                height = scanBitmap.Height;
+                lines = await Task.Run(() => _ocrService.RecognizeAsync(scanBitmap), token);
+                if (token.IsCancellationRequested || !IsLoaded || generation != _ocrCacheGeneration)
+                {
+                    return;
+                }
+
+                _cachedOcrLines = lines;
             }
 
-            var matches = PiiDetector.Detect(lines, new System.Drawing.Size(scanBitmap.Width, scanBitmap.Height), customRules: _customPiiRules);
+            var matches = PiiDetector.Detect(lines, new System.Drawing.Size(width, height), customRules: _customPiiRules);
 
-            if (token.IsCancellationRequested || !IsLoaded)
+            if (token.IsCancellationRequested || !IsLoaded || generation != _ocrCacheGeneration)
             {
                 return;
             }
@@ -2380,7 +2462,7 @@ public partial class OverlayWindow : Window
         string markdown = ContextFormatter.FormatMarkdown(_context);
         System.Windows.Clipboard.SetText(markdown);
 
-        CopyMarkdownText.Text = "Copy Markdown ✓";
+        CopyMarkdownText.Text = "Copy QA Markdown ✓";
         CopyMarkdownButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(34, 197, 94));
         CopyMarkdownButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
 
@@ -2389,11 +2471,129 @@ public partial class OverlayWindow : Window
         _mdFeedbackTimer.Tick += (_, _) =>
         {
             _mdFeedbackTimer?.Stop();
-            CopyMarkdownText.Text = "Copy Markdown (M)";
+            CopyMarkdownText.Text = "Copy QA Markdown (M)";
             CopyMarkdownButton.BorderBrush = WpfBrushes.Transparent;
             CopyMarkdownButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
         };
         _mdFeedbackTimer.Start();
+    }
+
+    private async Task CopyOcrTextToClipboardAsync()
+    {
+        if (_baseCroppedBitmap is null || _isExtractingOcrText)
+        {
+            return;
+        }
+
+        _ocrTextCts?.Cancel();
+        _ocrTextCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _ocrTextCts = cts;
+        var token = cts.Token;
+        int generation = _ocrCacheGeneration;
+
+        _ocrTextFeedbackTimer?.Stop();
+        _isExtractingOcrText = true;
+        CopyTextOcrButton.IsEnabled = false;
+        CopyTextOcrText.Text = "Extracting OCR...";
+        CopySplitGroup.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
+
+        try
+        {
+            IReadOnlyList<OcrLineBox> lines;
+            if (_cachedOcrLines is not null)
+            {
+                lines = _cachedOcrLines;
+            }
+            else
+            {
+                using var scanBitmap = (Bitmap)_baseCroppedBitmap.Clone();
+                lines = await Task.Run(() => _ocrService.RecognizeAsync(scanBitmap), token);
+                if (token.IsCancellationRequested || !IsLoaded || generation != _ocrCacheGeneration)
+                {
+                    return;
+                }
+
+                _cachedOcrLines = lines;
+            }
+
+            string text = await Task.Run(() => OcrTextExtractor.ExtractReadableText(lines), token);
+            if (token.IsCancellationRequested || !IsLoaded || generation != _ocrCacheGeneration)
+            {
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                try
+                {
+                    System.Windows.Clipboard.SetText(text);
+                    ShowOcrTextFeedback(
+                        "Copied text ✓",
+                        new SolidColorBrush(WpfColor.FromRgb(34, 197, 94)),
+                        new SolidColorBrush(WpfColor.FromRgb(74, 222, 128)));
+                }
+                catch
+                {
+                    ShowOcrTextFeedback(
+                        "Clipboard busy",
+                        new SolidColorBrush(WpfColor.FromRgb(239, 68, 68)),
+                        new SolidColorBrush(WpfColor.FromRgb(248, 113, 113)));
+                }
+            }
+            else
+            {
+                ShowOcrTextFeedback(
+                    "No text found",
+                    new SolidColorBrush(WpfColor.FromRgb(245, 158, 11)),
+                    new SolidColorBrush(WpfColor.FromRgb(251, 191, 36)));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer selection/resize or window close
+        }
+        catch
+        {
+            if (IsLoaded && ReferenceEquals(_ocrTextCts, cts))
+            {
+                ShowOcrTextFeedback(
+                    "OCR failed",
+                    new SolidColorBrush(WpfColor.FromRgb(239, 68, 68)),
+                    new SolidColorBrush(WpfColor.FromRgb(248, 113, 113)));
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_ocrTextCts, cts))
+            {
+                _isExtractingOcrText = false;
+                if (IsLoaded)
+                {
+                    CopyTextOcrButton.IsEnabled = true;
+                }
+            }
+        }
+    }
+
+    private void ShowOcrTextFeedback(string label, SolidColorBrush borderBrush, SolidColorBrush textBrush)
+    {
+        CopyTextOcrText.Text = label;
+        CopyTextOcrButton.BorderBrush = borderBrush;
+        CopyTextOcrButton.Foreground = textBrush;
+        CopySplitGroup.BorderBrush = borderBrush;
+
+        _ocrTextFeedbackTimer?.Stop();
+        _ocrTextFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _ocrTextFeedbackTimer.Tick += (_, _) =>
+        {
+            _ocrTextFeedbackTimer?.Stop();
+            CopyTextOcrText.Text = "Copy Text — OCR (E)";
+            CopyTextOcrButton.BorderBrush = WpfBrushes.Transparent;
+            CopyTextOcrButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
+            CopySplitGroup.BorderBrush = WpfBrushes.Transparent;
+        };
+        _ocrTextFeedbackTimer.Start();
     }
 
     private bool RemoveAnnotationUnderPointerOrDragging()
@@ -2512,8 +2712,9 @@ public partial class OverlayWindow : Window
     }
 
     private void StyleMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(StylePopup, StyleMenuButton);
-    private void PiiMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(PiiPopup, PiiMenuButton);
-    private void QaMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(QaPopup, QaMenuButton);
+    private void PiiMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(PiiPopup, PiiSplitGroup);
+    private void CopyDropdownButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(CopyPopup, CopySplitGroup);
+    private void CopyTextOcrButton_Click(object sender, RoutedEventArgs e) => _ = CopyOcrTextToClipboardAsync();
 
     private void RectToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Rectangle);
     private void EllipseToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Ellipse);
