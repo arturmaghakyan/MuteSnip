@@ -107,4 +107,37 @@ public class OcrTextExtractorTests
 
         Assert.Equal("GitHub OpenAI café", result);
     }
+
+    [Fact]
+    public void ExtractReadableText_WithRedactedRegions_MasksBlurredWordsAndCollapsesAdjacentSpan()
+    {
+        var lines = new[]
+        {
+            new OcrLineBox("Client John Doe", [
+                new OcrWordBox("Client", new Rectangle(10, 20, 50, 18)),
+                new OcrWordBox("John", new Rectangle(68, 20, 42, 18)),
+                new OcrWordBox("Doe", new Rectangle(116, 20, 36, 18))
+            ]),
+            new OcrLineBox("Email qa.demo@example.com", [
+                new OcrWordBox("Email", new Rectangle(10, 50, 44, 18)),
+                new OcrWordBox("qa.demo@example.com", new Rectangle(62, 50, 180, 18))
+            ]),
+            new OcrLineBox("Status Active", [
+                new OcrWordBox("Status", new Rectangle(10, 80, 50, 18)),
+                new OcrWordBox("Active", new Rectangle(68, 80, 50, 18))
+            ])
+        };
+
+        var blurredRegions = new[]
+        {
+            new Rectangle(64, 16, 94, 26),   // covers "John" and "Doe"
+            new Rectangle(60, 46, 186, 26)   // covers "qa.demo@example.com"
+        };
+
+        string result = OcrTextExtractor.ExtractReadableText(lines, blurredRegions);
+
+        Assert.Equal(
+            $"Client [REDACTED]{Environment.NewLine}Email [REDACTED]{Environment.NewLine}Status Active",
+            result);
+    }
 }

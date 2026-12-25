@@ -4,7 +4,10 @@ namespace MuteSnip.Privacy;
 
 public static class OcrTextExtractor
 {
-    public static string ExtractReadableText(IReadOnlyList<OcrLineBox>? lines)
+    public static string ExtractReadableText(
+        IReadOnlyList<OcrLineBox>? lines,
+        IReadOnlyList<Rectangle>? redactedRegions = null,
+        string redactionPlaceholder = "[REDACTED]")
     {
         var deduplicatedLines = ExtractDeduplicatedLines(lines);
         if (deduplicatedLines.Count == 0)
@@ -12,7 +15,65 @@ public static class OcrTextExtractor
             return string.Empty;
         }
 
-        return string.Join(Environment.NewLine, deduplicatedLines.Select(static line => line.Text));
+        if (redactedRegions is null || redactedRegions.Count == 0)
+        {
+            return string.Join(Environment.NewLine, deduplicatedLines.Select(static line => line.Text));
+        }
+
+        var outputLines = new List<string>(deduplicatedLines.Count);
+        foreach (var line in deduplicatedLines)
+        {
+            var rowTokens = new List<string>(line.Words.Count);
+            bool lastWasRedacted = false;
+
+            foreach (var word in line.Words)
+            {
+                if (OverlapsAnyRedactedRegion(word.Bounds, redactedRegions))
+                {
+                    if (!lastWasRedacted)
+                    {
+                        rowTokens.Add(redactionPlaceholder);
+                        lastWasRedacted = true;
+                    }
+                }
+                else
+                {
+                    rowTokens.Add(word.Text);
+                    lastWasRedacted = false;
+                }
+            }
+
+            if (rowTokens.Count > 0)
+            {
+                outputLines.Add(string.Join(" ", rowTokens));
+            }
+        }
+
+        return string.Join(Environment.NewLine, outputLines);
+    }
+
+    private static bool OverlapsAnyRedactedRegion(Rectangle wordBounds, IReadOnlyList<Rectangle> redactedRegions)
+    {
+        if (wordBounds.Width <= 0 || wordBounds.Height <= 0)
+        {
+            return false;
+        }
+
+        foreach (var region in redactedRegions)
+        {
+            if (region.Width <= 0 || region.Height <= 0)
+            {
+                continue;
+            }
+
+            var inter = Rectangle.Intersect(wordBounds, region);
+            if (inter.Width >= 2 && inter.Height >= 2)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static IReadOnlyList<OcrLineBox> ExtractDeduplicatedLines(IReadOnlyList<OcrLineBox>? lines)

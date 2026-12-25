@@ -2520,7 +2520,11 @@ public partial class OverlayWindow : Window
                 _cachedOcrLines = lines;
             }
 
-            string text = await Task.Run(() => OcrTextExtractor.ExtractReadableText(lines), token);
+            IReadOnlyList<DrawingRectangle>? activeBlurRegions = _annotations.IsBlurEnabled
+                ? _annotations.BlurRegions.Where(static r => r.IsEnabled).Select(static r => r.Bounds).ToList()
+                : null;
+
+            string text = await Task.Run(() => OcrTextExtractor.ExtractReadableText(lines, activeBlurRegions), token);
             if (token.IsCancellationRequested || !IsLoaded || generation != _ocrCacheGeneration)
             {
                 return;
