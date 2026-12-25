@@ -171,7 +171,7 @@ public static class CliRunner
     public static string GetVersionString()
     {
         var version = Assembly.GetExecutingAssembly().GetName().Version;
-        return version is null ? "1.1.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+        return version is null ? "1.1.1" : $"{version.Major}.{version.Minor}.{version.Build}";
     }
 
     public static string GetHelpText() =>

@@ -84,4 +84,89 @@ public class AnnotationDocumentTests
         Assert.Equal(new Point(25, 65), badge.Center);
         Assert.Equal(new Rectangle(90, 130, 80, 20), blur.Bounds);
     }
+
+    [Fact]
+    public void RemoveItem_RemovesTargetedMiddleItemAndReturnsFalseForUnknownId()
+    {
+        var doc = new AnnotationDocument();
+        var rect = doc.AddRectangle(new Rectangle(0, 0, 10, 10), Color.Red);
+        var arrow = doc.AddArrow(new Point(0, 0), new Point(5, 5), Color.Blue);
+        var badge = doc.AddStepBadge(new Point(20, 20), Color.Green);
+
+        Assert.False(doc.RemoveItem(Guid.NewGuid()));
+        Assert.Equal(3, doc.Items.Count);
+
+        Assert.True(doc.RemoveItem(arrow.Id));
+        Assert.Equal(2, doc.Items.Count);
+        Assert.Equal(new[] { rect.Id, badge.Id }, doc.Items.Select(i => i.Id).ToArray());
+    }
+
+    [Fact]
+    public void Undo_AfterRemoveItem_RestoresExactItemAtOriginalIndex()
+    {
+        var doc = new AnnotationDocument();
+        var rect = doc.AddRectangle(new Rectangle(0, 0, 10, 10), Color.Red);
+        var arrow = doc.AddArrow(new Point(0, 0), new Point(5, 5), Color.Blue);
+        var badge = doc.AddStepBadge(new Point(20, 20), Color.Green);
+
+        Assert.True(doc.RemoveItem(arrow.Id));
+        Assert.Equal(2, doc.Items.Count);
+
+        Assert.True(doc.Undo());
+        Assert.Equal(3, doc.Items.Count);
+        Assert.Equal(rect.Id, doc.Items[0].Id);
+        Assert.Same(arrow, doc.Items[1]);
+        Assert.Equal(badge.Id, doc.Items[2].Id);
+    }
+
+    [Fact]
+    public void RemoveItem_BlurRegion_UpdatesCountsAndUndoRestoresRegionState()
+    {
+        var doc = new AnnotationDocument();
+        doc.AddBlurRegion(new Rectangle(0, 0, 50, 20));
+        var blur2 = doc.AddBlurRegion(new Rectangle(60, 0, 50, 20));
+        doc.ToggleBlurRegion(blur2.Id);
+
+        Assert.Equal(2, doc.BlurRegionCount);
+        Assert.Equal(1, doc.EnabledBlurRegionCount);
+
+        Assert.True(doc.RemoveItem(blur2.Id));
+        Assert.Equal(1, doc.BlurRegionCount);
+        Assert.Equal(1, doc.EnabledBlurRegionCount);
+
+        Assert.True(doc.Undo());
+        Assert.Equal(2, doc.BlurRegionCount);
+        Assert.Equal(1, doc.EnabledBlurRegionCount);
+    }
+
+    [Fact]
+    public void RemoveItem_StepBadge_UpdatesNextStepNumberAndUndoRestoresIt()
+    {
+        var doc = new AnnotationDocument();
+        doc.AddStepBadge(new Point(10, 10), Color.Red);
+        var second = doc.AddStepBadge(new Point(40, 40), Color.Red);
+
+        Assert.Equal(3, doc.NextStepNumber);
+
+        Assert.True(doc.RemoveItem(second.Id));
+        Assert.Equal(2, doc.NextStepNumber);
+
+        Assert.True(doc.Undo());
+        Assert.Equal(3, doc.NextStepNumber);
+        Assert.Equal(2, doc.Items.OfType<StepBadgeAnnotation>().Count());
+    }
+
+    [Fact]
+    public void RemoveItem_WithoutUndo_DoesNotPushUndoEntry()
+    {
+        var doc = new AnnotationDocument();
+        var rect = doc.AddRectangle(new Rectangle(0, 0, 10, 10), Color.Red);
+
+        Assert.True(doc.RemoveItem(rect.Id, recordUndo: false));
+        Assert.Empty(doc.Items);
+
+        // Only the original Add entry remains, which can no longer match anything.
+        Assert.False(doc.Undo());
+        Assert.Empty(doc.Items);
+    }
 }

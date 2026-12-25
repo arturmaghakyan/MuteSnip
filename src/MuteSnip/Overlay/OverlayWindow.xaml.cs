@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -73,8 +74,9 @@ public partial class OverlayWindow : Window
     private DrawingPoint _dragLastPhysicalPoint;
     private bool _dragDidMove;
     private bool _isDraggingToolbar;
-    private bool _hasUserMovedToolbar;
+    private bool _toolbarManuallyPositioned;
     private bool _isToolbarFaded;
+    private bool _suppressSizeSliderSync;
     private bool _isToolbarHiddenByCtrl;
     private string? _activeResizeHandle;
     private Rect _resizeStartUiRect;
@@ -85,18 +87,20 @@ public partial class OverlayWindow : Window
     private Bitmap? _baseCroppedBitmap;
 
     private AnnotationTool _activeTool = AnnotationTool.Rectangle;
+    private AnnotationTool _lastShapeTool = AnnotationTool.Rectangle;
     private DrawingColor _activeColor = DrawingColor.FromArgb(239, 68, 68); // #EF4444
-    private StrokeSize _strokeSize = StrokeSize.Medium;
+    private int _sizePercent = 100;
 
     public OverlayAction Action { get; private set; } = OverlayAction.Cancel;
     public Bitmap? CroppedResult { get; private set; }
     public bool IncludeContextFooter => _includeContextFooter;
     public bool UseSolidRedaction => _annotations.RedactionStyle == RedactionStyle.Solid;
-    public string AnnotationSizeCode => _strokeSize switch
+    public string AnnotationSizeCode => _sizePercent switch
     {
-        StrokeSize.Small => "S",
-        StrokeSize.Large => "L",
-        _ => "M"
+        70 => "S",
+        100 => "M",
+        150 => "L",
+        _ => $"{_sizePercent}%"
     };
     public QaContext CapturedContext => _context;
 
@@ -119,12 +123,7 @@ public partial class OverlayWindow : Window
         _autoBlurOnSelect = autoBlurOnSelect;
         _startPreSelected = startPreSelected;
         _annotations.RedactionStyle = useSolidRedaction ? RedactionStyle.Solid : RedactionStyle.Mosaic;
-        _strokeSize = annotationSize switch
-        {
-            "S" => StrokeSize.Small,
-            "L" => StrokeSize.Large,
-            _ => StrokeSize.Medium
-        };
+        _sizePercent = ParseAnnotationSizePercent(annotationSize);
 
         SetHintText(SaveButton, $"Save (Ctrl+S) — Save {exportFormatLabel} to default folder");
 
@@ -225,6 +224,13 @@ public partial class OverlayWindow : Window
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (!_isEditingText && e.Key == Key.Escape && HasOpenToolbarPopup())
+        {
+            CloseAllToolbarPopups();
+            e.Handled = true;
+            return;
+        }
+
         if (_isAnnotating && !_isEditingText && !e.IsRepeat && (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl))
         {
             SetToolbarHiddenByCtrl(true);
@@ -259,6 +265,7 @@ public partial class OverlayWindow : Window
         if (hidden)
         {
             HideToolbarTooltip();
+            CloseAllToolbarPopups();
             EditorToolbar.Opacity = 0.0;
             EditorToolbar.IsHitTestVisible = false;
         }
@@ -296,6 +303,16 @@ public partial class OverlayWindow : Window
         }
 
         // Annotation mode shortcuts
+        if ((e.Key == Key.Delete || e.Key == Key.Back) && !HasOpenToolbarPopup())
+        {
+            if (RemoveAnnotationUnderPointerOrDragging())
+            {
+                e.Handled = true;
+            }
+
+            return;
+        }
+
         if (modifiers == ModifierKeys.Control)
         {
             switch (e.Key)
@@ -399,10 +416,10 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        var next = StepStrokeSize(_strokeSize, e.Delta);
-        if (next != _strokeSize)
+        int next = Math.Clamp(_sizePercent + (e.Delta > 0 ? 10 : -10), 50, 200);
+        if (next != _sizePercent)
         {
-            _strokeSize = next;
+            _sizePercent = next;
             UpdateToolbarState();
         }
 
@@ -463,8 +480,9 @@ public partial class OverlayWindow : Window
     private void EditorToolbar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         HideToolbarTooltip();
+        CloseAllToolbarPopups();
         _isDraggingToolbar = true;
-        _hasUserMovedToolbar = true;
+        _toolbarManuallyPositioned = true;
         var pos = e.GetPosition(RootGrid);
         double currentLeft = Canvas.GetLeft(EditorToolbar);
         double currentTop = Canvas.GetTop(EditorToolbar);
@@ -512,26 +530,35 @@ public partial class OverlayWindow : Window
         FrameworkElement[] targets =
         [
             ToolbarDragHandle,
-            RectToolButton,
-            ArrowToolButton,
+            ShapesMenuButton,
             StepToolButton,
             BlurToolButton,
             HighlighterToolButton,
             TextToolButton,
+            StyleMenuButton,
+            PiiMenuButton,
+            QaMenuButton,
+            UndoButton,
+            CopyButton,
+            SaveButton,
+            CancelButton,
+            RectToolButton,
+            EllipseToolButton,
+            LineToolButton,
+            ArrowToolButton,
             ColorRedButton,
             ColorAmberButton,
             ColorGreenButton,
             ColorBlueButton,
-            SizeToggleButton,
+            ColorPurpleButton,
+            ColorPinkButton,
+            ColorWhiteButton,
+            ColorBlackButton,
             AutoBlurButton,
             RedactionStyleButton,
             ToggleBlurButton,
             ToggleFooterButton,
-            CopyMarkdownButton,
-            UndoButton,
-            CopyButton,
-            SaveButton,
-            CancelButton
+            CopyMarkdownButton
         ];
 
         FrameworkElement? hovered = null;
@@ -539,7 +566,7 @@ public partial class OverlayWindow : Window
 
         foreach (var target in targets)
         {
-            if (target.Visibility != Visibility.Visible || target.ActualWidth <= 0 || target.ActualHeight <= 0)
+            if (!target.IsVisible || target.ActualWidth <= 0 || target.ActualHeight <= 0)
             {
                 continue;
             }
@@ -617,6 +644,87 @@ public partial class OverlayWindow : Window
         }
     }
 
+    private void ToggleToolbarPopup(Border popup, FrameworkElement anchor)
+    {
+        bool willOpen = popup.Visibility != Visibility.Visible;
+        CloseAllToolbarPopups();
+        if (!willOpen)
+        {
+            return;
+        }
+
+        HideToolbarTooltip();
+        popup.Visibility = Visibility.Visible;
+        popup.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        PositionToolbarPopup(popup, anchor);
+    }
+
+    private void CloseAllToolbarPopups()
+    {
+        ShapesPopup.Visibility = Visibility.Collapsed;
+        StylePopup.Visibility = Visibility.Collapsed;
+        PiiPopup.Visibility = Visibility.Collapsed;
+        QaPopup.Visibility = Visibility.Collapsed;
+    }
+
+    private bool HasOpenToolbarPopup() =>
+        ShapesPopup.Visibility == Visibility.Visible
+        || StylePopup.Visibility == Visibility.Visible
+        || PiiPopup.Visibility == Visibility.Visible
+        || QaPopup.Visibility == Visibility.Visible;
+
+    private void PositionToolbarPopup(Border popup, FrameworkElement anchor)
+    {
+        double popupWidth = popup.DesiredSize.Width > 0 ? popup.DesiredSize.Width : popup.ActualWidth;
+        double popupHeight = popup.DesiredSize.Height > 0 ? popup.DesiredSize.Height : popup.ActualHeight;
+
+        double toolbarLeft = Canvas.GetLeft(EditorToolbar);
+        double toolbarTop = Canvas.GetTop(EditorToolbar);
+        if (double.IsNaN(toolbarLeft)) toolbarLeft = 0;
+        if (double.IsNaN(toolbarTop)) toolbarTop = 0;
+
+        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
+        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+
+        double anchorCenterX = toolbarLeft + toolbarWidth * 0.5;
+        if (anchor.IsVisible && anchor.ActualWidth > 0)
+        {
+            var origin = anchor.TranslatePoint(new WpfPoint(0, 0), EditorToolbar);
+            anchorCenterX = toolbarLeft + origin.X + anchor.ActualWidth * 0.5;
+        }
+
+        var monitor = IntersectWithWindowRect(
+            GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(anchorCenterX, toolbarTop + toolbarHeight * 0.5)));
+        const double margin = 8;
+        const double gap = 6;
+
+        double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - popupWidth - margin);
+        double left = Math.Clamp(anchorCenterX - popupWidth * 0.5, monitor.Left + margin, maxLeft);
+
+        double maxTop = Math.Max(monitor.Top + margin, monitor.Bottom - popupHeight - margin);
+        double below = toolbarTop + toolbarHeight + gap;
+        double above = toolbarTop - gap - popupHeight;
+
+        double top;
+        if (below <= maxTop)
+        {
+            top = below;
+        }
+        else if (above >= monitor.Top + margin)
+        {
+            top = above;
+        }
+        else
+        {
+            top = maxTop;
+        }
+
+        top = Math.Clamp(top, monitor.Top + margin, maxTop);
+
+        Canvas.SetLeft(popup, left);
+        Canvas.SetTop(popup, top);
+    }
+
     private void EditorToolbar_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isDraggingToolbar)
@@ -634,10 +742,17 @@ public partial class OverlayWindow : Window
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (EditorToolbar.IsMouseOver || InlineTextEditor.IsMouseOver)
+        if (EditorToolbar.IsMouseOver
+            || InlineTextEditor.IsMouseOver
+            || ShapesPopup.IsMouseOver
+            || StylePopup.IsMouseOver
+            || PiiPopup.IsMouseOver
+            || QaPopup.IsMouseOver)
         {
             return;
         }
+
+        CloseAllToolbarPopups();
 
         if (_isEditingText)
         {
@@ -708,6 +823,7 @@ public partial class OverlayWindow : Window
             return;
         }
 
+        CloseAllToolbarPopups();
         _activeResizeHandle = handle;
         _resizeStartUiRect = _selectionUiRect;
         PreviewImage.Visibility = Visibility.Collapsed;
@@ -983,7 +1099,7 @@ public partial class OverlayWindow : Window
         RefreshPreview();
         UpdateFooterPreview();
 
-        if (!_hasUserMovedToolbar)
+        if (!_toolbarManuallyPositioned)
         {
             PositionToolbar(_selectionUiRect);
         }
@@ -1172,7 +1288,9 @@ public partial class OverlayWindow : Window
             }
         }
 
-        var toolbarPos = ComputeToolbarPosition(uiRect, bounds, toolbarWidth, toolbarHeight, footerRect);
+        var toolbarPos = _startPreSelected && !_toolbarManuallyPositioned
+            ? ComputeTopCenteredToolbarPosition(bounds, toolbarWidth, toolbarHeight)
+            : ComputeToolbarPosition(uiRect, bounds, toolbarWidth, toolbarHeight, footerRect);
         Canvas.SetLeft(EditorToolbar, toolbarPos.X);
         Canvas.SetTop(EditorToolbar, toolbarPos.Y);
     }
@@ -1228,6 +1346,26 @@ public partial class OverlayWindow : Window
         }
 
         top = Math.Clamp(top, monitorUiRect.Top + margin, maxTop);
+        return new WpfPoint(left, top);
+    }
+
+    internal static WpfPoint ComputeTopCenteredToolbarPosition(
+        Rect monitorUiRect,
+        double toolbarWidth,
+        double toolbarHeight)
+    {
+        const double margin = 10;
+        const double topOffset = 14;
+
+        double maxLeft = Math.Max(monitorUiRect.Left + margin, monitorUiRect.Right - toolbarWidth - margin);
+        double left = Math.Clamp(
+            monitorUiRect.Left + (monitorUiRect.Width - toolbarWidth) * 0.5,
+            monitorUiRect.Left + margin,
+            maxLeft);
+
+        double maxTop = Math.Max(monitorUiRect.Top + margin, monitorUiRect.Bottom - toolbarHeight - margin);
+        double top = Math.Clamp(monitorUiRect.Top + topOffset, monitorUiRect.Top + margin, maxTop);
+
         return new WpfPoint(left, top);
     }
 
@@ -1554,9 +1692,17 @@ public partial class OverlayWindow : Window
         UpdateToolbarState();
     }
 
+    internal static bool ShouldShowDisabledBlurIndicators(AnnotationTool activeTool) =>
+        activeTool == AnnotationTool.Blur;
+
     private void RefreshBlurIndicators()
     {
         BlurIndicatorCanvas.Children.Clear();
+
+        if (!ShouldShowDisabledBlurIndicators(_activeTool))
+        {
+            return;
+        }
 
         if (_selectionPhysicalRect.Width <= 0 || _selectionPhysicalRect.Height <= 0)
         {
@@ -1594,6 +1740,7 @@ public partial class OverlayWindow : Window
         var activeBg = new SolidColorBrush(WpfColor.FromRgb(51, 65, 85));
         var activeBorder = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248));
 
+        SetToolButtonActive(ShapesMenuButton, IsShapeTool(_activeTool), activeBg, activeBorder);
         SetToolButtonActive(RectToolButton, _activeTool == AnnotationTool.Rectangle, activeBg, activeBorder);
         SetToolButtonActive(EllipseToolButton, _activeTool == AnnotationTool.Ellipse, activeBg, activeBorder);
         SetToolButtonActive(LineToolButton, _activeTool == AnnotationTool.Line, activeBg, activeBorder);
@@ -1603,36 +1750,42 @@ public partial class OverlayWindow : Window
         SetToolButtonActive(HighlighterToolButton, _activeTool == AnnotationTool.Highlighter, activeBg, activeBorder);
         SetToolButtonActive(TextToolButton, _activeTool == AnnotationTool.Text, activeBg, activeBorder);
 
+        UpdateShapesMenuIcon();
+        StyleColorDot.Fill = new SolidColorBrush(ToWpfColor(_activeColor));
+
         StepToolNumberText.Text = _annotations.NextStepNumber.ToString();
         UndoButton.IsEnabled = _annotations.CanUndo;
-        SizeToggleText.Text = AnnotationSizeCode;
+        string sizeText = $"{_sizePercent}%";
+        SizeToggleText.Text = sizeText;
+        StyleSizeBadgeText.Text = sizeText;
+        UpdateSizePreviewDot();
+        SyncStyleThicknessSlider();
 
         if (_annotations.RedactionStyle == RedactionStyle.Solid)
         {
-            RedactionStyleText.Text = "Solid";
+            RedactionStyleText.Text = "Style: Solid";
             RedactionStyleButton.Background = activeBg;
             RedactionStyleButton.BorderBrush = activeBorder;
             RedactionStyleButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(248, 250, 252));
         }
         else
         {
-            RedactionStyleText.Text = "Mosaic";
+            RedactionStyleText.Text = "Style: Mosaic";
             RedactionStyleButton.Background = WpfBrushes.Transparent;
             RedactionStyleButton.BorderBrush = WpfBrushes.Transparent;
             RedactionStyleButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
         }
 
         int blurTotal = _annotations.BlurRegionCount;
-        string countSuffix = blurTotal > 0 ? $" {_annotations.EnabledBlurRegionCount}/{blurTotal}" : string.Empty;
         if (_annotations.IsBlurEnabled)
         {
-            ToggleBlurText.Text = $"Blur{countSuffix}";
+            ToggleBlurText.Text = "Blur: ON";
             ToggleBlurButton.BorderBrush = blurTotal > 0 ? activeBorder : WpfBrushes.Transparent;
             ToggleBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
         }
         else
         {
-            ToggleBlurText.Text = $"Blur OFF{countSuffix}";
+            ToggleBlurText.Text = "Blur: OFF";
             ToggleBlurButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
             ToggleBlurButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36));
         }
@@ -1694,8 +1847,14 @@ public partial class OverlayWindow : Window
             }
         }
 
+        PiiMenuButtonText.Text = AutoBlurText.Text;
+
         string contextSummary = ContextFormatter.FormatTooltipSummary(_context);
-        ToggleFooterText.Text = "Footer";
+        ToggleFooterText.Text = _includeContextFooter ? "QA Footer: ON" : "QA Footer: OFF";
+        SetToolButtonActive(QaMenuButton, _includeContextFooter, activeBg, activeBorder);
+        QaMenuButton.Foreground = _includeContextFooter
+            ? new SolidColorBrush(WpfColor.FromRgb(248, 250, 252))
+            : new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
         if (_includeContextFooter)
         {
             ToggleFooterButton.Background = activeBg;
@@ -1716,6 +1875,10 @@ public partial class OverlayWindow : Window
         UpdateColorSwatchSelection(ColorAmberButton, "#F59E0B");
         UpdateColorSwatchSelection(ColorGreenButton, "#22C55E");
         UpdateColorSwatchSelection(ColorBlueButton, "#38BDF8");
+        UpdateColorSwatchSelection(ColorPurpleButton, "#A855F7");
+        UpdateColorSwatchSelection(ColorPinkButton, "#EC4899");
+        UpdateColorSwatchSelection(ColorWhiteButton, "#F8FAFC");
+        UpdateColorSwatchSelection(ColorBlackButton, "#0F172A");
     }
 
     internal static string FormatAutoBlurButtonText(
@@ -1760,11 +1923,77 @@ public partial class OverlayWindow : Window
         button.BorderBrush = isActive ? activeBorder : WpfBrushes.Transparent;
     }
 
+    internal static bool IsShapeTool(AnnotationTool tool) =>
+        tool is AnnotationTool.Rectangle or AnnotationTool.Ellipse or AnnotationTool.Line or AnnotationTool.Arrow;
+
+    private void UpdateShapesMenuIcon()
+    {
+        ShapesRectIcon.Visibility = _lastShapeTool == AnnotationTool.Rectangle ? Visibility.Visible : Visibility.Collapsed;
+        ShapesEllipseIcon.Visibility = _lastShapeTool == AnnotationTool.Ellipse ? Visibility.Visible : Visibility.Collapsed;
+        ShapesLineIcon.Visibility = _lastShapeTool == AnnotationTool.Line ? Visibility.Visible : Visibility.Collapsed;
+        ShapesArrowIcon.Visibility = _lastShapeTool == AnnotationTool.Arrow ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SyncStyleThicknessSlider()
+    {
+        double value = _sizePercent;
+        if (Math.Abs(StyleThicknessSlider.Value - value) < 0.001)
+        {
+            return;
+        }
+
+        _suppressSizeSliderSync = true;
+        try
+        {
+            StyleThicknessSlider.Value = value;
+        }
+        finally
+        {
+            _suppressSizeSliderSync = false;
+        }
+    }
+
+    private void StyleThicknessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressSizeSliderSync || SizePreviewDot is null || SizeToggleText is null)
+        {
+            return;
+        }
+
+        int percent = Math.Clamp((int)Math.Round(StyleThicknessSlider.Value), 50, 200);
+        if (percent == _sizePercent)
+        {
+            return;
+        }
+
+        _sizePercent = percent;
+        UpdateToolbarState();
+    }
+
     private void UpdateColorSwatchSelection(System.Windows.Controls.Button button, string hex)
     {
         var c = ColorTranslator.FromHtml(hex);
         bool isSelected = c.R == _activeColor.R && c.G == _activeColor.G && c.B == _activeColor.B;
-        button.BorderBrush = isSelected ? WpfBrushes.White : WpfBrushes.Transparent;
+        if (isSelected)
+        {
+            button.BorderBrush = WpfBrushes.White;
+        }
+        else if (ReferenceEquals(button, ColorBlackButton))
+        {
+            button.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(100, 116, 139));
+        }
+        else
+        {
+            button.BorderBrush = WpfBrushes.Transparent;
+        }
+    }
+
+    private void UpdateSizePreviewDot()
+    {
+        double diameter = 4.0 + Math.Clamp(_sizePercent - 50, 0, 150) / 150.0 * 10.0;
+        SizePreviewDot.Width = diameter;
+        SizePreviewDot.Height = diameter;
+        SizePreviewDot.Fill = new SolidColorBrush(ToWpfColor(_activeColor));
     }
 
     private void SelectTool(AnnotationTool tool)
@@ -1774,8 +2003,15 @@ public partial class OverlayWindow : Window
             CommitInlineText();
         }
 
+        if (IsShapeTool(tool))
+        {
+            _lastShapeTool = tool;
+        }
+
         _activeTool = tool;
+        CloseAllToolbarPopups();
         UpdateToolbarState();
+        RefreshBlurIndicators();
     }
 
     private void BeginInlineTextEdit(WpfPoint globalPos, WpfPoint localPoint)
@@ -2018,11 +2254,11 @@ public partial class OverlayWindow : Window
 
     private void CycleAnnotationSize()
     {
-        _strokeSize = _strokeSize switch
+        _sizePercent = _sizePercent switch
         {
-            StrokeSize.Small => StrokeSize.Medium,
-            StrokeSize.Medium => StrokeSize.Large,
-            _ => StrokeSize.Small
+            < 100 => 100,
+            < 150 => 150,
+            _ => 70
         };
         UpdateToolbarState();
     }
@@ -2056,6 +2292,33 @@ public partial class OverlayWindow : Window
             start.Y + Math.Sin(snappedAngle) * distance);
     }
 
+    internal static int ParseAnnotationSizePercent(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return 100;
+        }
+
+        string trimmed = raw.Trim();
+        switch (trimmed.ToUpperInvariant())
+        {
+            case "S":
+                return 70;
+            case "M":
+                return 100;
+            case "L":
+                return 150;
+        }
+
+        string numeric = trimmed.EndsWith('%') ? trimmed[..^1].Trim() : trimmed;
+        if (int.TryParse(numeric, NumberStyles.Integer, CultureInfo.InvariantCulture, out int percent))
+        {
+            return Math.Clamp(percent, 50, 200);
+        }
+
+        return 100;
+    }
+
     internal static StrokeSize StepStrokeSize(StrokeSize current, int wheelDelta)
     {
         if (wheelDelta > 0)
@@ -2081,33 +2344,15 @@ public partial class OverlayWindow : Window
         return current;
     }
 
-    private float GetRectangleThickness(double scale) => (float)((_strokeSize switch
-    {
-        StrokeSize.Small => 2.0,
-        StrokeSize.Large => 4.8,
-        _ => 3.0
-    }) * scale);
+    private double GetSizeFactor() => _sizePercent / 100.0;
 
-    private float GetArrowThickness(double scale) => (float)((_strokeSize switch
-    {
-        StrokeSize.Small => 2.4,
-        StrokeSize.Large => 5.5,
-        _ => 3.5
-    }) * scale);
+    private float GetRectangleThickness(double scale) => (float)(3.0 * GetSizeFactor() * scale);
 
-    private float GetStepBadgeRadius(double scale) => (float)Math.Max(9.0, (_strokeSize switch
-    {
-        StrokeSize.Small => 11.0,
-        StrokeSize.Large => 18.0,
-        _ => 14.0
-    }) * scale);
+    private float GetArrowThickness(double scale) => (float)(3.5 * GetSizeFactor() * scale);
 
-    private float GetTextFontSize(double scale) => (float)Math.Max(11.0, (_strokeSize switch
-    {
-        StrokeSize.Small => 14.0,
-        StrokeSize.Large => 24.0,
-        _ => 18.0
-    }) * scale);
+    private float GetStepBadgeRadius(double scale) => (float)Math.Max(6.0, 14.0 * GetSizeFactor() * scale);
+
+    private float GetTextFontSize(double scale) => (float)Math.Max(8.0, 18.0 * GetSizeFactor() * scale);
 
     private void ToggleFooter()
     {
@@ -2115,7 +2360,7 @@ public partial class OverlayWindow : Window
         UpdateFooterPreview();
         UpdateToolbarState();
         EditorToolbar.UpdateLayout();
-        if (!_hasUserMovedToolbar)
+        if (!_toolbarManuallyPositioned)
         {
             PositionToolbar(_selectionUiRect);
         }
@@ -2135,7 +2380,7 @@ public partial class OverlayWindow : Window
         string markdown = ContextFormatter.FormatMarkdown(_context);
         System.Windows.Clipboard.SetText(markdown);
 
-        CopyMarkdownText.Text = "MD ✓";
+        CopyMarkdownText.Text = "Copy Markdown ✓";
         CopyMarkdownButton.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(34, 197, 94));
         CopyMarkdownButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(74, 222, 128));
 
@@ -2144,11 +2389,68 @@ public partial class OverlayWindow : Window
         _mdFeedbackTimer.Tick += (_, _) =>
         {
             _mdFeedbackTimer?.Stop();
-            CopyMarkdownText.Text = "MD";
+            CopyMarkdownText.Text = "Copy Markdown (M)";
             CopyMarkdownButton.BorderBrush = WpfBrushes.Transparent;
             CopyMarkdownButton.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
         };
         _mdFeedbackTimer.Start();
+    }
+
+    private bool RemoveAnnotationUnderPointerOrDragging()
+    {
+        if (_draggingItemId is Guid dragId)
+        {
+            // Restore the pre-drag position first so Undo brings the item back where it started.
+            if (_draggingOriginalSnapshot is not null)
+            {
+                _annotations.ReplaceItem(_draggingOriginalSnapshot, recordUndo: false);
+            }
+
+            _draggingItemId = null;
+            _draggingOriginalSnapshot = null;
+            _dragDidMove = false;
+            if (IsMouseCaptured)
+            {
+                ReleaseMouseCapture();
+            }
+
+            SetToolbarFaded(false);
+            Cursor = System.Windows.Input.Cursors.Cross;
+
+            if (!_annotations.RemoveItem(dragId))
+            {
+                RefreshPreview();
+                return false;
+            }
+
+            RefreshPreview();
+            return true;
+        }
+
+        var pos = System.Windows.Input.Mouse.GetPosition(RootGrid);
+        if (!_selectionUiRect.Contains(pos))
+        {
+            return false;
+        }
+
+        var physicalPoint = MapLocalUiToPhysicalPoint(ClampToSelectionLocal(pos));
+        var hit = _annotations.FindTopmostItemAt(physicalPoint, 10);
+        if (hit is null)
+        {
+            return false;
+        }
+
+        if (!_annotations.RemoveItem(hit.Id))
+        {
+            return false;
+        }
+
+        RefreshPreview();
+
+        int hitTolerance = Math.Max(6, (int)Math.Round(8.0 * GetDpiScale()));
+        bool stillOverItem = _annotations.FindTopmostItemAt(physicalPoint, hitTolerance) is not null;
+        Cursor = stillOverItem ? System.Windows.Input.Cursors.SizeAll : System.Windows.Input.Cursors.Cross;
+        return true;
     }
 
     private void PerformUndo()
@@ -2161,6 +2463,8 @@ public partial class OverlayWindow : Window
 
     private void CompleteWithAction(OverlayAction action)
     {
+        CloseAllToolbarPopups();
+
         if (_isEditingText)
         {
             CommitInlineText();
@@ -2195,6 +2499,22 @@ public partial class OverlayWindow : Window
     }
 
     // Toolbar button handlers
+    private void ShapesMenuButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!IsShapeTool(_activeTool))
+        {
+            CloseAllToolbarPopups();
+            SelectTool(_lastShapeTool);
+            return;
+        }
+
+        ToggleToolbarPopup(ShapesPopup, ShapesMenuButton);
+    }
+
+    private void StyleMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(StylePopup, StyleMenuButton);
+    private void PiiMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(PiiPopup, PiiMenuButton);
+    private void QaMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(QaPopup, QaMenuButton);
+
     private void RectToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Rectangle);
     private void EllipseToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Ellipse);
     private void LineToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Line);
@@ -2205,7 +2525,6 @@ public partial class OverlayWindow : Window
     private void TextToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Text);
     private void AutoBlurButton_Click(object sender, RoutedEventArgs e) => HandleAutoBlurAction();
     private void RedactionStyleButton_Click(object sender, RoutedEventArgs e) => ToggleRedactionStyle();
-    private void SizeToggleButton_Click(object sender, RoutedEventArgs e) => CycleAnnotationSize();
     private void ToggleBlurButton_Click(object sender, RoutedEventArgs e) => ToggleAllBlur();
     private void ToggleFooterButton_Click(object sender, RoutedEventArgs e) => ToggleFooter();
     private void CopyMarkdownButton_Click(object sender, RoutedEventArgs e) => CopyMarkdownToClipboard();
@@ -2364,6 +2683,7 @@ public partial class OverlayWindow : Window
     private void Cancel()
     {
         HideToolbarTooltip();
+        CloseAllToolbarPopups();
         ResetToolbarFadeImmediate();
         CancelInlineText();
         _isSelecting = false;

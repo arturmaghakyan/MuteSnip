@@ -9,10 +9,13 @@ namespace MuteSnip.SystemIntegration;
 
 public sealed class TrayService : IDisposable
 {
+    private static readonly Color MenuSurfaceColor = Color.FromArgb(43, 43, 43);
+    private static readonly Color MenuTextColor = Color.FromArgb(243, 243, 243);
+
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _trayIcon;
     private readonly ContextMenuStrip _contextMenu;
-    private readonly ToolStripItem _captureMenuItem;
+    private readonly ToolStripMenuItem _captureMenuItem;
     private readonly ToolStripMenuItem _startupMenuItem;
     private string _outputDirectory;
 
@@ -21,9 +24,7 @@ public sealed class TrayService : IDisposable
     public event Action? OpenImageRequested;
     public event Action? PasteImageRequested;
     public event Action? CopyLastMarkdownRequested;
-    public event Action<string>? OutputDirectoryChanged;
     public event Action? OpenSettingsRequested;
-    public event Action? ReloadSettingsRequested;
     public event Action<bool>? StartWithWindowsToggled;
     public event Action? ExitRequested;
 
@@ -32,20 +33,48 @@ public sealed class TrayService : IDisposable
         _outputDirectory = outputDirectory;
         _trayIcon = CreateAppIcon();
 
-        var menu = new ContextMenuStrip();
+        var renderer = new DarkTrayMenuRenderer();
+
+        var menu = new ContextMenuStrip
+        {
+            Renderer = renderer,
+            ShowImageMargin = false,
+            ShowCheckMargin = true,
+            Padding = new Padding(4),
+            BackColor = MenuSurfaceColor,
+            ForeColor = MenuTextColor
+        };
         _contextMenu = menu;
-        _captureMenuItem = menu.Items.Add($"Capture screenshot ({activeHotkeysLabel})", null, (_, _) => CaptureRequested?.Invoke());
-        menu.Items.Add("Capture with 3s delay", null, (_, _) => DelayedCaptureRequested?.Invoke(3));
-        menu.Items.Add("Capture with 5s delay", null, (_, _) => DelayedCaptureRequested?.Invoke(5));
-        menu.Items.Add("Open image...", null, (_, _) => OpenImageRequested?.Invoke());
-        menu.Items.Add("Paste image from clipboard", null, (_, _) => PasteImageRequested?.Invoke());
+        menu.HandleCreated += (_, _) => ApplyRoundedCorners(menu.Handle);
+
+        _captureMenuItem = new ToolStripMenuItem("Capture screenshot")
+        {
+            ShortcutKeyDisplayString = activeHotkeysLabel
+        };
+        _captureMenuItem.Click += (_, _) => CaptureRequested?.Invoke();
+        menu.Items.Add(_captureMenuItem);
+
+        var delaySubMenu = new ToolStripMenuItem("Capture with delay");
+        AddDelayItem(delaySubMenu, "3 seconds", 3);
+        AddDelayItem(delaySubMenu, "5 seconds", 5);
+        delaySubMenu.DropDown.Renderer = renderer;
+        if (delaySubMenu.DropDown is ToolStripDropDownMenu delayDropDown)
+        {
+            delayDropDown.ShowImageMargin = false;
+            delayDropDown.ShowCheckMargin = true;
+            delayDropDown.Padding = new Padding(4);
+            delayDropDown.BackColor = MenuSurfaceColor;
+            delayDropDown.ForeColor = MenuTextColor;
+            delayDropDown.HandleCreated += (_, _) => ApplyRoundedCorners(delayDropDown.Handle);
+        }
+
+        menu.Items.Add(delaySubMenu);
+        menu.Items.Add("Open image…", null, (_, _) => OpenImageRequested?.Invoke());
+        menu.Items.Add("Paste from clipboard", null, (_, _) => PasteImageRequested?.Invoke());
         menu.Items.Add("Copy last environment (MD)", null, (_, _) => CopyLastMarkdownRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open screenshots folder", null, (_, _) => OpenOutputFolder());
-        menu.Items.Add("Change save folder...", null, (_, _) => ChooseOutputFolder());
-        menu.Items.Add("Edit settings.json...", null, (_, _) => OpenSettingsRequested?.Invoke());
-        menu.Items.Add("Reload settings", null, (_, _) => ReloadSettingsRequested?.Invoke());
-        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Settings…", null, (_, _) => OpenSettingsRequested?.Invoke());
 
         _startupMenuItem = new ToolStripMenuItem("Start with Windows")
         {
@@ -82,7 +111,8 @@ public sealed class TrayService : IDisposable
             _outputDirectory = outputDirectory;
         }
 
-        _captureMenuItem.Text = $"Capture screenshot ({activeHotkeysLabel})";
+        _captureMenuItem.Text = "Capture screenshot";
+        _captureMenuItem.ShortcutKeyDisplayString = activeHotkeysLabel;
         _notifyIcon.Text = FormatTrayTooltip(activeHotkeysLabel);
     }
 
@@ -132,23 +162,33 @@ public sealed class TrayService : IDisposable
         }
     }
 
-    private void ChooseOutputFolder()
+    private void AddDelayItem(ToolStripMenuItem parent, string text, int seconds)
     {
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = "Select folder for saving screenshots",
-            UseDescriptionForTitle = true,
-            InitialDirectory = Directory.Exists(_outputDirectory)
-                ? _outputDirectory
-                : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
-        };
+        parent.DropDownItems.Add(text, null, (_, _) => DelayedCaptureRequested?.Invoke(seconds));
+    }
 
-        if (dialog.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
+    private static void ApplyRoundedCorners(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
         {
-            _outputDirectory = dialog.SelectedPath;
-            OutputDirectoryChanged?.Invoke(_outputDirectory);
+            return;
+        }
+
+        try
+        {
+            const int DwmwaWindowCornerPreference = 33;
+            const int DwmwcpRound = 2;
+            int preference = DwmwcpRound;
+            DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref preference, sizeof(int));
+        }
+        catch
+        {
+            // Square corners remain on older Windows builds.
         }
     }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
 
     private static Icon CreateAppIcon()
     {
@@ -206,4 +246,248 @@ public sealed class TrayService : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+}
+
+internal sealed class DarkTrayColorTable : ProfessionalColorTable
+{
+    private static readonly Color Surface = Color.FromArgb(43, 43, 43);
+    private static readonly Color Border = Color.FromArgb(58, 58, 58);
+    private static readonly Color Hover = Color.FromArgb(56, 56, 56);
+    private static readonly Color Separator = Color.FromArgb(56, 56, 56);
+
+    public DarkTrayColorTable()
+    {
+        UseSystemColors = false;
+    }
+
+    public override Color ToolStripDropDownBackground => Surface;
+    public override Color ImageMarginGradientBegin => Surface;
+    public override Color ImageMarginGradientMiddle => Surface;
+    public override Color ImageMarginGradientEnd => Surface;
+    public override Color MenuBorder => Border;
+    public override Color MenuItemBorder => Color.Transparent;
+    public override Color MenuItemSelected => Hover;
+    public override Color MenuItemSelectedGradientBegin => Hover;
+    public override Color MenuItemSelectedGradientEnd => Hover;
+    public override Color MenuItemPressedGradientBegin => Hover;
+    public override Color MenuItemPressedGradientMiddle => Hover;
+    public override Color MenuItemPressedGradientEnd => Hover;
+    public override Color SeparatorDark => Separator;
+    public override Color SeparatorLight => Separator;
+    public override Color MenuStripGradientBegin => Surface;
+    public override Color MenuStripGradientEnd => Surface;
+}
+
+internal sealed class DarkTrayMenuRenderer : ToolStripProfessionalRenderer
+{
+    private static readonly Color SurfaceColor = Color.FromArgb(43, 43, 43);
+    private static readonly Color BorderColor = Color.FromArgb(58, 58, 58);
+    private static readonly Color HoverColor = Color.FromArgb(56, 56, 56);
+    private static readonly Color SeparatorColor = Color.FromArgb(56, 56, 56);
+    private static readonly Color TextColor = Color.FromArgb(243, 243, 243);
+    private static readonly Color DisabledTextColor = Color.FromArgb(109, 109, 109);
+    private static readonly Color ShortcutTextColor = Color.FromArgb(157, 157, 157);
+
+    public DarkTrayMenuRenderer()
+        : base(new DarkTrayColorTable())
+    {
+        RoundedEdges = false;
+    }
+
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+    {
+        using var brush = new SolidBrush(SurfaceColor);
+        e.Graphics.FillRectangle(brush, e.ToolStrip.ClientRectangle);
+    }
+
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+    {
+        if (!e.Item.Selected || !e.Item.Enabled)
+        {
+            return;
+        }
+
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Rectangle bounds = new(
+            4,
+            4,
+            Math.Max(1, e.Item.Width - 8),
+            Math.Max(1, e.Item.Height - 8));
+
+        using var path = CreateRoundedRectangle(bounds, 4);
+        using var brush = new SolidBrush(HoverColor);
+        g.FillPath(brush, path);
+    }
+
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+    {
+        Rectangle bounds = e.AffectedBounds;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            bounds = new Rectangle(0, 0, e.ToolStrip.Width, e.ToolStrip.Height);
+        }
+
+        var rect = new Rectangle(
+            bounds.Left,
+            bounds.Top,
+            Math.Max(1, bounds.Width - 1),
+            Math.Max(1, bounds.Height - 1));
+
+        using var pen = new Pen(BorderColor);
+        e.Graphics.DrawRectangle(pen, rect);
+    }
+
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+    {
+        int y = e.Item.Height / 2;
+        int left = 10;
+        int right = Math.Max(left + 1, e.Item.Width - 10);
+
+        using var pen = new Pen(SeparatorColor);
+        e.Graphics.DrawLine(pen, left, y, right, y);
+    }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.Text))
+        {
+            return;
+        }
+
+        Color color;
+        if (!e.Item.Enabled)
+        {
+            color = DisabledTextColor;
+        }
+        else if (IsShortcutText(e))
+        {
+            color = ShortcutTextColor;
+        }
+        else
+        {
+            color = TextColor;
+        }
+
+        TextRenderer.DrawText(e.Graphics, e.Text, e.Item.Font, e.TextRectangle, color, e.TextFormat);
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Rectangle r = e.ImageRectangle;
+        if (r.Width <= 0 || r.Height <= 0)
+        {
+            r = new Rectangle(8, 8, 16, 16);
+        }
+
+        using var pen = new Pen(Color.White, 1.8f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+
+        var points = new[]
+        {
+            new PointF(r.Left + r.Width * 0.18f, r.Top + r.Height * 0.55f),
+            new PointF(r.Left + r.Width * 0.42f, r.Top + r.Height * 0.78f),
+            new PointF(r.Left + r.Width * 0.82f, r.Top + r.Height * 0.25f)
+        };
+
+        g.DrawLines(pen, points);
+    }
+
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        ToolStripItem? item = e.Item;
+        if (item is null)
+        {
+            return;
+        }
+
+        Color color = item.Selected && item.Enabled ? Color.White : ShortcutTextColor;
+        Rectangle r = e.ArrowRectangle;
+        if (r.Width <= 0 || r.Height <= 0)
+        {
+            return;
+        }
+
+        float cx = r.Left + (r.Width / 2f);
+        float cy = r.Top + (r.Height / 2f);
+        float half = Math.Max(Math.Min(r.Width, r.Height) / 4f, 2f);
+
+        PointF[] points = e.Direction switch
+        {
+            ArrowDirection.Up => new[]
+            {
+                new PointF(cx - half, cy + (half / 2f)),
+                new PointF(cx, cy - (half / 2f)),
+                new PointF(cx + half, cy + (half / 2f))
+            },
+            ArrowDirection.Left => new[]
+            {
+                new PointF(cx + (half / 2f), cy - half),
+                new PointF(cx - (half / 2f), cy),
+                new PointF(cx + (half / 2f), cy + half)
+            },
+            ArrowDirection.Right => new[]
+            {
+                new PointF(cx - (half / 2f), cy - half),
+                new PointF(cx + (half / 2f), cy),
+                new PointF(cx - (half / 2f), cy + half)
+            },
+            _ => new[]
+            {
+                new PointF(cx - half, cy - (half / 2f)),
+                new PointF(cx, cy + (half / 2f)),
+                new PointF(cx + half, cy - (half / 2f))
+            }
+        };
+
+        using var pen = new Pen(color, 1.6f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+        g.DrawLines(pen, points);
+    }
+
+    private static bool IsShortcutText(ToolStripItemTextRenderEventArgs e)
+    {
+        if (e.Item is not ToolStripMenuItem menuItem)
+        {
+            return false;
+        }
+
+        string? shortcut = menuItem.ShortcutKeyDisplayString;
+        return !string.IsNullOrEmpty(shortcut)
+            && string.Equals(e.Text, shortcut, StringComparison.Ordinal);
+    }
+
+    private static GraphicsPath CreateRoundedRectangle(Rectangle bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        int diameter = Math.Max(1, radius * 2);
+
+        if (bounds.Width <= diameter || bounds.Height <= diameter)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
+
+        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
 }

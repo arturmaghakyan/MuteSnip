@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using MuteSnip.Export;
@@ -106,7 +107,7 @@ public sealed class AppSettings
             loaded.CaptureHotkey = "Ctrl+Shift+S";
         }
 
-        if (loaded.AnnotationSize is not ("S" or "M" or "L"))
+        if (!IsValidAnnotationSize(loaded.AnnotationSize))
         {
             loaded.AnnotationSize = "M";
         }
@@ -135,6 +136,24 @@ public sealed class AppSettings
         }
 
         return loaded;
+    }
+
+    internal static bool IsValidAnnotationSize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        string trimmed = value.Trim();
+        if (trimmed is "S" or "M" or "L")
+        {
+            return true;
+        }
+
+        string numeric = trimmed.EndsWith('%') ? trimmed[..^1].Trim() : trimmed;
+        return int.TryParse(numeric, NumberStyles.Integer, CultureInfo.InvariantCulture, out int percent)
+            && percent is >= 50 and <= 200;
     }
 
     public void Save(string? settingsPath = null)

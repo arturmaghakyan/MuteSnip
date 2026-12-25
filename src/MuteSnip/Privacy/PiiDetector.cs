@@ -543,6 +543,140 @@ public static partial class PiiDetector
         return remainder == 1;
     }
 
+    private static readonly HashSet<string> SqlSchemaTypeKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "varchar", "nvarchar", "char", "nchar", "character", "character varying",
+        "text", "clob", "blob", "bytea", "int", "int2", "int4", "int8", "integer", "bigint",
+        "smallint", "tinyint", "serial", "bigserial", "numeric", "decimal", "float", "float4",
+        "float8", "double", "double precision", "real", "boolean", "bool", "bit", "uuid",
+        "guid", "date", "time", "datetime", "datetime2", "timestamp", "timestamptz",
+        "timestamp with time zone", "timestamp without time zone", "json", "jsonb", "xml",
+        "null", "not null", "primary key", "foreign key", "unique", "default"
+    };
+
+    private static readonly HashSet<string> ParameterizedSqlTypeKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "varchar", "nvarchar", "char", "nchar", "character", "character varying", "numeric", "decimal", "float"
+    };
+
+    private static readonly string[] SecretTokenIdentifierPrefixes =
+    [
+        "sk_", "pk_", "rk_", "whsec_", "ghp_", "gho_", "xox", "pat_", "api_key_"
+    ];
+
+    internal static bool IsSchemaMetadataValue(string category, string candidateText)
+    {
+        if (string.IsNullOrWhiteSpace(candidateText))
+        {
+            return false;
+        }
+
+        // Credential-bearing labels expect free-form values that can legitimately look like
+        // SQL metadata: a literal password may be "default" and an unprefixed API key may be
+        // snake_case ("my_api_key_value"). Only structural SQL metadata (multi-word constraints
+        // or parameterized types) is still suppressed for these labels.
+        bool secretBearingCategory = category.Equals("Secret", StringComparison.OrdinalIgnoreCase)
+            || category.Equals("Token", StringComparison.OrdinalIgnoreCase)
+            || category.Equals("Password", StringComparison.OrdinalIgnoreCase)
+            || category.Equals("API Key", StringComparison.OrdinalIgnoreCase)
+            || category.Equals("Username", StringComparison.OrdinalIgnoreCase)
+            || category.Equals("Handle", StringComparison.OrdinalIgnoreCase)
+            || category.Equals("Custom PII", StringComparison.OrdinalIgnoreCase);
+
+        // SQL data types and constraints are schema metadata, never PII cell values.
+        if (IsSqlTypeOrSchemaKeyword(candidateText))
+        {
+            if (!secretBearingCategory || IsStructuralSqlSchemaValue(candidateText))
+            {
+                return true;
+            }
+        }
+
+        // Lowercase snake_case tokens (e.g. "avatar_url", "created_at") are database column
+        // identifiers unless a secret-bearing label expects an underscored credential value.
+        if (IsSnakeCaseIdentifier(candidateText) && !secretBearingCategory)
+        {
+            return true;
+        }
+
+        // A phone cell without any digit or masking character cannot be a phone number.
+        if (category.Equals("Phone", StringComparison.OrdinalIgnoreCase)
+            && !candidateText.Any(char.IsAsciiDigit)
+            && !candidateText.Any(c => c is '•' or '*' or '●' or '✕' or '×'))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsStructuralSqlSchemaValue(string text)
+    {
+        string normalized = MultipleSpacesRegex().Replace(text.Trim().TrimEnd(',', ';'), " ").ToLowerInvariant();
+
+        // Multi-word constraints ("not null", "primary key", "character varying") and
+        // parameterized types ("varchar(50)", "numeric(18, 2)") are unambiguous schema
+        // metadata even under credential labels; bare single-word keywords ("default",
+        // "text", "null") may be literal credential values and are not treated as structural.
+        return normalized.Contains(' ') || normalized.Contains('(');
+    }
+
+    internal static bool IsSqlTypeOrSchemaKeyword(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        string normalized = MultipleSpacesRegex().Replace(text.Trim().TrimEnd(',', ';'), " ").ToLowerInvariant();
+        if (normalized.Length == 0)
+        {
+            return false;
+        }
+
+        if (SqlSchemaTypeKeywords.Contains(normalized))
+        {
+            return true;
+        }
+
+        // Parameterized types such as "varchar(50)", "numeric(18, 2)" or "character varying(255)".
+        int openIndex = normalized.IndexOf('(');
+        if (openIndex > 0 && normalized.EndsWith(')'))
+        {
+            string baseType = normalized[..openIndex].Trim();
+            if (ParameterizedSqlTypeKeywords.Contains(baseType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsSnakeCaseIdentifier(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        string trimmed = text.Trim();
+        if (!SnakeCaseIdentifierRegex().IsMatch(trimmed))
+        {
+            return false;
+        }
+
+        foreach (string prefix in SecretTokenIdentifierPrefixes)
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private readonly record struct SpanHit(string Category, int Start, int Length);
     private readonly record struct WordSpan(int Start, int End);
     private sealed record TextSegment(string Text, Rectangle Bounds, IReadOnlyList<OcrWordBox> Words);
@@ -946,6 +1080,11 @@ public static partial class PiiDetector
                 {
                     foreach (var cell in columnCells)
                     {
+                        if (IsSchemaMetadataValue(info.Category, cell.Text))
+                        {
+                            continue;
+                        }
+
                         AddMatchIfDistinct(matches, info.Category, cell.Text, cell.Bounds, padding, imageBounds, customRules);
                     }
                 }
@@ -958,6 +1097,23 @@ public static partial class PiiDetector
             var below = FindFormValueBelow(spatialSegments, index, labelIndices);
             if (below is not null)
             {
+                if (IsSchemaMetadataValue(info.Category, below.Text))
+                {
+                    // The token below the label is schema metadata (e.g. a DBeaver column name or
+                    // SQL type), so this is database metadata rather than a form value. Do not fall
+                    // through to blur a sibling metadata token to the right either.
+                    var siblingRight = FindFormValueToRight(spatialSegments, index, labelIndices);
+                    if (siblingRight is null
+                        || IsSchemaMetadataValue(info.Category, siblingRight.Text)
+                        || HasSiblingHeaderOnSameRow(spatialSegments, index))
+                    {
+                        continue;
+                    }
+
+                    AddMatchIfDistinct(matches, info.Category, siblingRight.Text, siblingRight.Bounds, padding, imageBounds, customRules);
+                    continue;
+                }
+
                 AddMatchIfDistinct(matches, info.Category, below.Text, below.Bounds, padding, imageBounds, customRules);
                 continue;
             }
@@ -971,7 +1127,7 @@ public static partial class PiiDetector
 
             // Form layout 2: value directly to the right of the label on the same row
             var right = FindFormValueToRight(spatialSegments, index, labelIndices);
-            if (right is not null)
+            if (right is not null && !IsSchemaMetadataValue(info.Category, right.Text))
             {
                 AddMatchIfDistinct(matches, info.Category, right.Text, right.Bounds, padding, imageBounds, customRules);
             }
@@ -2038,4 +2194,7 @@ public static partial class PiiDetector
 
     [GeneratedRegex(@"^\d{4}[-./]\d{2}[-./]\d{2}$", RegexOptions.None, 250)]
     private static partial Regex IsoDateRegex();
+
+    [GeneratedRegex(@"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$", RegexOptions.None, 250)]
+    private static partial Regex SnakeCaseIdentifierRegex();
 }

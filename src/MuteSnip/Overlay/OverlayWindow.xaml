@@ -7,6 +7,8 @@
         ShowInTaskbar="False"
         Topmost="True"
         AllowsTransparency="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         Background="Black"
         Cursor="Cross"
         KeyDown="Window_KeyDown"
@@ -116,6 +118,57 @@
             <Setter Property="BorderThickness" Value="1.5" />
             <Setter Property="CornerRadius" Value="2" />
         </Style>
+
+        <!-- Flat dark Fluent slider -->
+        <Style x:Key="DarkSliderStyle" TargetType="Slider">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Height="20" Background="Transparent">
+                            <Border Height="4"
+                                    CornerRadius="2"
+                                    Background="#3D3D3D"
+                                    VerticalAlignment="Center" />
+                            <Track x:Name="PART_Track" VerticalAlignment="Center">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4"
+                                                        CornerRadius="2"
+                                                        Background="#60CDFF"
+                                                        VerticalAlignment="Center" />
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" Background="Transparent" />
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="14" Height="14" Focusable="False">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse Width="14" Height="14" Fill="#60CDFF" />
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid x:Name="RootGrid">
@@ -134,7 +187,7 @@
             <!-- Live rendered preview of cropped region + annotations + blur -->
             <Image x:Name="PreviewImage"
                    Stretch="Fill"
-                   RenderOptions.BitmapScalingMode="HighQuality"
+                   RenderOptions.BitmapScalingMode="NearestNeighbor"
                    Visibility="Collapsed" />
 
             <!-- Disabled blur region indicators (never exported) -->
@@ -205,11 +258,11 @@
         <Canvas x:Name="ToolbarCanvas">
             <Border x:Name="EditorToolbar"
                     Visibility="Collapsed"
-                    Background="#D10F172A"
-                    BorderBrush="#CC334155"
+                    Background="#E6202020"
+                    BorderBrush="#CC3A3A3A"
                     BorderThickness="1"
-                    CornerRadius="10"
-                    Padding="6,5"
+                    CornerRadius="8"
+                    Padding="5,4"
                     Cursor="Arrow"
                     MouseLeftButtonDown="EditorToolbar_MouseLeftButtonDown"
                     MouseMove="EditorToolbar_MouseMove"
@@ -247,39 +300,34 @@
                         </Grid>
                     </Border>
 
-                    <!-- Rectangle tool -->
-                    <Button x:Name="RectToolButton"
+                    <!-- Shapes menu: current / last-used shape icon + dropdown -->
+                    <Button x:Name="ShapesMenuButton"
                             Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Rectangle (1 / R) — Draw a box outline"
-                            Click="RectToolButton_Click">
-                        <Rectangle Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" RadiusX="1.5" RadiusY="1.5" />
-                    </Button>
-
-                    <!-- Ellipse / Oval tool -->
-                    <Button x:Name="EllipseToolButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Oval / Ellipse (7 / O) — Hold Shift for a circle"
-                            Click="EllipseToolButton_Click">
-                        <Ellipse Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" />
-                    </Button>
-
-                    <!-- Straight Line tool -->
-                    <Button x:Name="LineToolButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Line (8 / I) — Straight line without arrowhead (Shift to snap 45°)"
-                            Click="LineToolButton_Click">
-                        <Line X1="2" Y1="12" X2="13" Y2="2" Stroke="#F8FAFC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="15" Height="14" />
-                    </Button>
-
-                    <!-- Arrow tool -->
-                    <Button x:Name="ArrowToolButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Arrow (2 / A) — Point to a UI element"
-                            Click="ArrowToolButton_Click">
-                        <Path Data="M 2,12 L 13,2 M 7,2 L 13,2 L 13,8"
-                              Stroke="#F8FAFC" StrokeThickness="2"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                              Width="15" Height="14" />
+                            Padding="6,4"
+                            local:OverlayWindow.HintText="Shapes — Rectangle (1/R), Oval (7/O), Line (8/I), Arrow (2/A)"
+                            Click="ShapesMenuButton_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Grid Width="16" Height="14">
+                                <Rectangle x:Name="ShapesRectIcon"
+                                           Width="13" Height="10" Stroke="#F8FAFC" StrokeThickness="1.8"
+                                           RadiusX="1.5" RadiusY="1.5"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Ellipse x:Name="ShapesEllipseIcon"
+                                         Width="13" Height="10" Stroke="#F8FAFC" StrokeThickness="1.8"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                         Visibility="Collapsed" />
+                                <Line x:Name="ShapesLineIcon"
+                                      X1="2" Y1="12" X2="13" Y2="2" Stroke="#F8FAFC" StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Visibility="Collapsed" />
+                                <Path x:Name="ShapesArrowIcon"
+                                      Data="M 2,12 L 13,2 M 7,2 L 13,2 L 13,8"
+                                      Stroke="#F8FAFC" StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      Visibility="Collapsed" />
+                            </Grid>
+                            <TextBlock Text="▾" Foreground="#94A3B8" FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Button>
 
                     <!-- Step badge tool -->
@@ -342,70 +390,46 @@
                     </Button>
 
                     <!-- Divider -->
-                    <Border Width="1" Height="18" Background="#334155" Margin="4,0" />
+                    <Border Width="1" Height="18" Background="#383838" Margin="4,0" />
 
-                    <!-- Color swatches -->
-                    <Button x:Name="ColorRedButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#EF4444"
-                            local:OverlayWindow.HintText="Color: Red" Tag="#EF4444" Click="ColorSwatch_Click" />
-                    <Button x:Name="ColorAmberButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#F59E0B"
-                            local:OverlayWindow.HintText="Color: Amber" Tag="#F59E0B" Click="ColorSwatch_Click" />
-                    <Button x:Name="ColorGreenButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#22C55E"
-                            local:OverlayWindow.HintText="Color: Green" Tag="#22C55E" Click="ColorSwatch_Click" />
-                    <Button x:Name="ColorBlueButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#38BDF8"
-                            local:OverlayWindow.HintText="Color: Blue" Tag="#38BDF8" Click="ColorSwatch_Click" />
-
-                    <!-- Stroke / badge size S / M / L -->
-                    <Button x:Name="SizeToggleButton"
+                    <!-- Style menu: color swatches + thickness slider -->
+                    <Button x:Name="StyleMenuButton"
                             Style="{StaticResource ToolbarButtonStyle}"
-                            MinWidth="26"
                             Padding="6,4"
-                            Margin="4,0,1.5,0"
-                            local:OverlayWindow.HintText="Size S/M/L (S) — Cycle stroke thickness, badge &amp; font size"
-                            Click="SizeToggleButton_Click">
-                        <TextBlock x:Name="SizeToggleText" Text="M" />
+                            local:OverlayWindow.HintText="Style — Color swatches and stroke / badge / font size"
+                            Click="StyleMenuButton_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="StyleColorDot" Width="12" Height="12" Fill="#EF4444" VerticalAlignment="Center" />
+                            <TextBlock x:Name="StyleSizeBadgeText" Text="100%" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"
+                                       Margin="4,0,0,0" VerticalAlignment="Center" />
+                            <TextBlock Text="▾" Foreground="#94A3B8" FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Button>
 
-                    <!-- Divider -->
-                    <Border Width="1" Height="18" Background="#334155" Margin="4,0" />
-
-                    <!-- Auto-blur PII via local OCR -->
-                    <Button x:Name="AutoBlurButton"
+                    <!-- Privacy menu: PII auto-blur, redaction style, blur visibility -->
+                    <Button x:Name="PiiMenuButton"
                             Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="PII Auto-Blur (P) — Detect &amp; blur sensitive data locally via OCR"
-                            Click="AutoBlurButton_Click">
-                        <TextBlock x:Name="AutoBlurText" Text="PII" />
+                            Padding="6,4"
+                            local:OverlayWindow.HintText="Privacy — PII auto-blur (P), redaction style (X), blur visibility (H)"
+                            Click="PiiMenuButton_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="PiiMenuButtonText" Text="PII" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="▾" Foreground="#94A3B8" FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Button>
 
-                    <!-- Redaction style: Mosaic vs irreversible Solid -->
-                    <Button x:Name="RedactionStyleButton"
+                    <!-- QA context menu: footer bar + Markdown environment block -->
+                    <Button x:Name="QaMenuButton"
                             Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Redaction style (X) — Switch Mosaic blur vs irreversible Solid fill"
-                            Click="RedactionStyleButton_Click">
-                        <TextBlock x:Name="RedactionStyleText" Text="Mosaic" />
-                    </Button>
-
-                    <!-- Blur visibility toggle -->
-                    <Button x:Name="ToggleBlurButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Toggle Blur (H) — Show or hide all blur layers"
-                            Click="ToggleBlurButton_Click">
-                        <TextBlock x:Name="ToggleBlurText" Text="Blur" />
-                    </Button>
-
-                    <!-- Context footer toggle -->
-                    <Button x:Name="ToggleFooterButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="QA Footer (F) — Append OS, app &amp; sanitized URL bar"
-                            Click="ToggleFooterButton_Click">
-                        <TextBlock x:Name="ToggleFooterText" Text="Footer" />
-                    </Button>
-
-                    <!-- Copy Markdown context -->
-                    <Button x:Name="CopyMarkdownButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            local:OverlayWindow.HintText="Copy Markdown (M) — Copy environment block for bug reports"
-                            Click="CopyMarkdownButton_Click">
-                        <TextBlock x:Name="CopyMarkdownText" Text="MD" />
+                            Padding="6,4"
+                            local:OverlayWindow.HintText="QA context — Footer bar (F) and Copy Markdown (M)"
+                            Click="QaMenuButton_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="QaMenuButtonText" Text="QA" Foreground="#E2E8F0" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="▾" Foreground="#94A3B8" FontSize="9" Margin="3,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Button>
 
                     <!-- Undo -->
@@ -421,7 +445,7 @@
                     </Button>
 
                     <!-- Divider -->
-                    <Border Width="1" Height="18" Background="#334155" Margin="4,0" />
+                    <Border Width="1" Height="18" Background="#383838" Margin="4,0" />
 
                     <!-- Copy -->
                     <Button x:Name="CopyButton"
@@ -448,6 +472,187 @@
                               Stroke="#F87171" StrokeThickness="2"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               Width="14" Height="14" />
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- Toolbar popups (Border-based so Topmost z-order and DPI clamping never break) -->
+            <Border x:Name="ShapesPopup"
+                    Visibility="Collapsed"
+                    Background="#F2202020"
+                    BorderBrush="#CC3A3A3A"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="4,3"
+                    Cursor="Arrow">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="RectToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Rectangle (1 / R) — Draw a box outline"
+                            Click="RectToolButton_Click">
+                        <Rectangle Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" RadiusX="1.5" RadiusY="1.5" />
+                    </Button>
+                    <Button x:Name="EllipseToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Oval / Ellipse (7 / O) — Hold Shift for a circle"
+                            Click="EllipseToolButton_Click">
+                        <Ellipse Width="14" Height="11" Stroke="#F8FAFC" StrokeThickness="2" />
+                    </Button>
+                    <Button x:Name="LineToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Line (8 / I) — Straight line without arrowhead (Shift to snap 45°)"
+                            Click="LineToolButton_Click">
+                        <Line X1="2" Y1="12" X2="13" Y2="2" Stroke="#F8FAFC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="15" Height="14" />
+                    </Button>
+                    <Button x:Name="ArrowToolButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Arrow (2 / A) — Point to a UI element"
+                            Click="ArrowToolButton_Click">
+                        <Path Data="M 2,12 L 13,2 M 7,2 L 13,2 L 13,8"
+                              Stroke="#F8FAFC" StrokeThickness="2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Width="15" Height="14" />
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="StylePopup"
+                    Visibility="Collapsed"
+                    Background="#F2202020"
+                    BorderBrush="#CC3A3A3A"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="6,5"
+                    Cursor="Arrow">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
+                </Border.Effect>
+                <StackPanel>
+                    <!-- Color swatches: 8-color palette -->
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button x:Name="ColorRedButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#EF4444"
+                                local:OverlayWindow.HintText="Color: Red" Tag="#EF4444" Click="ColorSwatch_Click" />
+                        <Button x:Name="ColorAmberButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#F59E0B"
+                                local:OverlayWindow.HintText="Color: Amber" Tag="#F59E0B" Click="ColorSwatch_Click" />
+                        <Button x:Name="ColorGreenButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#22C55E"
+                                local:OverlayWindow.HintText="Color: Green" Tag="#22C55E" Click="ColorSwatch_Click" />
+                        <Button x:Name="ColorBlueButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#38BDF8"
+                                local:OverlayWindow.HintText="Color: Blue" Tag="#38BDF8" Click="ColorSwatch_Click" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
+                        <Button x:Name="ColorPurpleButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#A855F7"
+                                local:OverlayWindow.HintText="Color: Purple" Tag="#A855F7" Click="ColorSwatch_Click" />
+                        <Button x:Name="ColorPinkButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#EC4899"
+                                local:OverlayWindow.HintText="Color: Pink" Tag="#EC4899" Click="ColorSwatch_Click" />
+                        <Button x:Name="ColorWhiteButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#F8FAFC"
+                                local:OverlayWindow.HintText="Color: White" Tag="#F8FAFC" Click="ColorSwatch_Click" />
+                        <Button x:Name="ColorBlackButton" Style="{StaticResource ColorSwatchButtonStyle}" Background="#0F172A"
+                                local:OverlayWindow.HintText="Color: Black" Tag="#0F172A" Click="ColorSwatch_Click" />
+                    </StackPanel>
+
+                    <!-- Smooth size scale: 50% - 200% with live preview dot and readout -->
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+                        <Grid Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse x:Name="SizePreviewDot"
+                                     Width="7"
+                                     Height="7"
+                                     Fill="#EF4444"
+                                     HorizontalAlignment="Center"
+                                     VerticalAlignment="Center" />
+                        </Grid>
+                        <Slider x:Name="StyleThicknessSlider"
+                                Style="{StaticResource DarkSliderStyle}"
+                                Value="100"
+                                Minimum="50"
+                                Maximum="200"
+                                TickFrequency="10"
+                                SmallChange="10"
+                                LargeChange="20"
+                                IsSnapToTickEnabled="True"
+                                Width="120"
+                                Margin="4,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="StyleThicknessSlider_ValueChanged" />
+                        <TextBlock x:Name="SizeToggleText"
+                                   Text="100%"
+                                   Foreground="#F8FAFC"
+                                   FontFamily="Segoe UI"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   MinWidth="36"
+                                   TextAlignment="Right"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PiiPopup"
+                    Visibility="Collapsed"
+                    Background="#F2202020"
+                    BorderBrush="#CC3A3A3A"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="4,3"
+                    Cursor="Arrow">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
+                </Border.Effect>
+                <StackPanel MinWidth="132">
+                    <!-- Auto-blur PII via local OCR -->
+                    <Button x:Name="AutoBlurButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="PII Auto-Blur (P) — Detect &amp; blur sensitive data locally via OCR"
+                            Click="AutoBlurButton_Click">
+                        <TextBlock x:Name="AutoBlurText" Text="PII" />
+                    </Button>
+
+                    <!-- Redaction style: Mosaic vs irreversible Solid -->
+                    <Button x:Name="RedactionStyleButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Redaction style (X) — Switch Mosaic blur vs irreversible Solid fill"
+                            Click="RedactionStyleButton_Click">
+                        <TextBlock x:Name="RedactionStyleText" Text="Style: Mosaic" />
+                    </Button>
+
+                    <!-- Blur visibility toggle -->
+                    <Button x:Name="ToggleBlurButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Toggle Blur (H) — Show or hide all blur layers"
+                            Click="ToggleBlurButton_Click">
+                        <TextBlock x:Name="ToggleBlurText" Text="Blur: ON" />
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="QaPopup"
+                    Visibility="Collapsed"
+                    Background="#F2202020"
+                    BorderBrush="#CC3A3A3A"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="4,3"
+                    Cursor="Arrow">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
+                </Border.Effect>
+                <StackPanel MinWidth="150">
+                    <!-- Context footer toggle -->
+                    <Button x:Name="ToggleFooterButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="QA Footer (F) — Append OS, app &amp; sanitized URL bar"
+                            Click="ToggleFooterButton_Click">
+                        <TextBlock x:Name="ToggleFooterText" Text="QA Footer: OFF" />
+                    </Button>
+
+                    <!-- Copy Markdown context -->
+                    <Button x:Name="CopyMarkdownButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            local:OverlayWindow.HintText="Copy Markdown (M) — Copy environment block for bug reports"
+                            Click="CopyMarkdownButton_Click">
+                        <TextBlock x:Name="CopyMarkdownText" Text="Copy Markdown (M)" />
                     </Button>
                 </StackPanel>
             </Border>
