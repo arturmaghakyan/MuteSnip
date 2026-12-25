@@ -38,7 +38,7 @@ Built for QA engineers, developers, and product teams who need fast annotated sc
 ## Features
 
 - **Multi-monitor & Per-Monitor DPI capture** — captures selected regions, the full screen, or delayed captures (`3s / 5s` for menus & tooltips) including the mouse cursor accurately across mixed-DPI displays.
-- **Fast inline annotations & live resize** — rectangles, arrows, numbered step badges (`1-2-3`), manual blur/redaction regions, translucent highlighter, inline text labels, 3 size presets (`S / M / L`), color palette, 8-point selection resize handles (preserving annotation positions), undo (`Ctrl+Z`), and a compact draggable floating toolbar.
+- **Fast inline annotations & live resize** — rectangles, ellipses, straight lines, arrows, numbered step badges (`1-2-3`), manual blur/redaction regions, translucent highlighter, multiline text labels, smooth `50%–200%` size slider, 8-color palette, 8-point selection resize handles (preserving annotation positions), hover-to-move, hover + `Delete`/`Backspace` removal, undo (`Ctrl+Z`), and a compact draggable Snipping Tool-style floating toolbar.
 - **On-device PII & secret Auto-Blur** — uses local `Windows.Media.Ocr` (multi-language, with upscaling and contrast inversion for dark DevTools/terminal blocks) plus deterministic pattern and 2D form/table detection to redact sensitive data in one click:
   - **Personal & financial data:** emails, phone numbers (E.164 & local), Luhn-validated payment cards, EU/CIS IBANs (Mod-97), US SSN, UK NINO, Russian INN/SNILS/passport/bank accounts, cadastral numbers, VINs, IPv4/MAC addresses, and labeled form fields / card tables (`Expire Date`, `CVV/CSC2`, `First/Last Name`, `DOB`, etc.).
   - **Developer secrets:** JWTs, `Bearer`/`Basic` auth headers, prefixed API keys (`sk-`, `ghp_`, `AKIA`, `AIza`, `glpat-`, `npm_`, `pypi-`, `hf_`, `SG.`, etc.), Telegram bot tokens, database connection strings with credentials, and `key=value` / env-var secrets.
@@ -46,7 +46,7 @@ Built for QA engineers, developers, and product teams who need fast annotated sc
 - **QA environment context** — automatically reads OS version/build, active app name & version, window title, screen resolution/DPI, and active browser URL (via Windows UI Automation), with automatic redaction of sensitive URL query parameters, OAuth fragments, JWTs, and credentials:
   - **Live footer bar (`F`)** appended cleanly below the screenshot.
   - **Markdown snippet (`M`)** copied straight to the clipboard for Jira, GitHub, Linear, or TestRail.
-- **Configurable local workflow** — copy to clipboard (`Ctrl+C` / `Enter`), save to PNG (`Ctrl+S`) using `MuteSnip_{yyyy-MM-dd_HH-mm-ss}.png`, customize save folder and global hotkeys in `%AppData%\MuteSnip\settings.json`, apply changes via tray **Reload settings** without restarting, and toggle **Start with Windows** directly from the tray.
+- **Configurable local workflow** — copy to clipboard (`Ctrl+C` / `Enter`), save to PNG or JPEG (`Ctrl+S`) using `MuteSnip_{yyyy-MM-dd_HH-mm-ss}`, configure save folder, filename mask, hotkeys, MCP policy, and Custom PII rules in the native Windows 11 Dark **Settings** window (`Cancel` / `Apply` / `OK`) accessible from the dark tray menu, and toggle **Start with Windows** directly from Settings or tray.
 - **Custom company PII rules** — define your own `RegexPatterns` (with optional named capture groups, executed with ReDoS-safe `NonBacktracking` matching), `FieldLabels` (including table-column labels), and suppress false positives with `AllowlistPatterns` and `IgnoreLabels` in `settings.json`.
 - **Headless CLI** — `MuteSnip.exe capture ...` and `MuteSnip.exe redact ...` run offline without launching the tray UI, bypassing the tray singleton mutex for scripts, CI, and automation.
 - **Privacy-Safe MCP server** — `MuteSnip.exe mcp` exposes a local `stdio` MCP server (`capture_screen`, `redact_image`, `get_qa_context`, `list_monitors`) to AI coding agents with fail-closed PII redaction.
@@ -70,6 +70,7 @@ See the full [Roadmap](docs/ROADMAP.md) for upcoming features and ideas.
 | `PrintScreen` / `Ctrl+Shift+S` | Start region capture (customizable in `settings.json`) |
 | `Enter` (before selection) | Select full screen |
 | `Hover + Drag` | Move any existing annotation directly by its edge/body without switching tools (undoable with `Ctrl+Z`) |
+| `Hover + Delete / Backspace` | Remove the annotation or blur region under the cursor (undoable with `Ctrl+Z`) |
 | `1` / `R` | Rectangle tool |
 | `7` / `O` | Oval / Ellipse tool (hold `Shift` for a circle) |
 | `8` / `I` | Straight line tool without arrowhead (hold `Shift` to snap 45°) |
@@ -79,8 +80,8 @@ See the full [Roadmap](docs/ROADMAP.md) for upcoming features and ideas.
 | `5` / `L` | Translucent highlighter |
 | `6` / `T` | Inline multiline text (`Shift+Enter` new line, `Enter` to apply, `Esc` to cancel) |
 | `Hold Ctrl` | Temporarily hide floating toolbar to inspect underneath |
-| `S` | Cycle annotation size (`S / M / L`) |
-| `Mouse wheel` | Adjust annotation size (`S / M / L`) |
+| `S` | Cycle quick annotation size presets (`70% / 100% / 150%`) |
+| `Mouse wheel` | Smoothly adjust annotation size (`50%–200%` in `10%` steps) |
 | `P` | Run Auto-Blur / re-scan after resize / toggle detected PII layers |
 | `X` | Switch redaction style (`Mosaic` / `Solid`) |
 | `H` | Toggle all blur layers |

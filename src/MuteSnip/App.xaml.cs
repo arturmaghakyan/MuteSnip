@@ -7,6 +7,7 @@ using MuteSnip.Context;
 using MuteSnip.Export;
 using MuteSnip.Overlay;
 using MuteSnip.Privacy;
+using MuteSnip.Settings;
 using MuteSnip.SystemIntegration;
 
 namespace MuteSnip;
@@ -17,6 +18,7 @@ public partial class App : System.Windows.Application
     private bool _ownsSingleInstanceMutex;
     private GlobalHotkeyManager? _hotkeyManager;
     private TrayService? _trayService;
+    private SettingsWindow? _settingsWindow;
     private ScreenCapturer? _capturer;
     private QaContextCollector? _contextCollector;
     private ScreenshotExporter? _exporter;
@@ -72,9 +74,7 @@ public partial class App : System.Windows.Application
         _trayService.OpenImageRequested += OnOpenImageRequested;
         _trayService.PasteImageRequested += OnPasteImageRequested;
         _trayService.CopyLastMarkdownRequested += OnCopyLastMarkdownRequested;
-        _trayService.OutputDirectoryChanged += OnOutputDirectoryChanged;
         _trayService.OpenSettingsRequested += OnOpenSettingsRequested;
-        _trayService.ReloadSettingsRequested += OnReloadSettingsRequested;
         _trayService.StartWithWindowsToggled += OnStartWithWindowsToggled;
         _trayService.ExitRequested += Shutdown;
 
@@ -83,50 +83,60 @@ public partial class App : System.Windows.Application
             $"Press {activeKeys} or click the tray icon to capture a screenshot.");
     }
 
-    private void OnOutputDirectoryChanged(string newDirectory)
-    {
-        if (_settings is null || _exporter is null)
-        {
-            return;
-        }
-
-        _settings.OutputDirectory = newDirectory;
-        _settings.Save();
-        _settingsLastWriteUtc = GetSettingsLastWriteUtc();
-        _exporter.SetOutputDirectory(newDirectory);
-
-        _trayService?.ShowNotification("Save folder updated", newDirectory);
-    }
-
     private void OnOpenSettingsRequested()
     {
-        if (_settings is null)
+        if (_settingsWindow is not null)
         {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+            {
+                _settingsWindow.WindowState = WindowState.Normal;
+            }
+
+            _settingsWindow.Activate();
             return;
         }
+
+        var current = AppSettings.Load();
+        bool currentStartup = StartupManager.IsEnabled();
+        var window = new SettingsWindow(current, currentStartup);
+        _settingsWindow = window;
+
+        void PersistAndApply(AppSettings updatedSettings, bool newStartup)
+        {
+            updatedSettings.Save();
+            _settingsLastWriteUtc = GetSettingsLastWriteUtc();
+
+            if (newStartup != currentStartup)
+            {
+                bool ok = StartupManager.SetEnabled(newStartup);
+                currentStartup = StartupManager.IsEnabled();
+                _trayService?.SetStartWithWindowsChecked(currentStartup);
+                if (!ok)
+                {
+                    _trayService?.ShowNotification(
+                        "Startup setting failed",
+                        "Could not update Windows startup entry.");
+                }
+            }
+
+            ApplyReloadedSettings(showNotification: false);
+        }
+
+        window.SettingsApplied += PersistAndApply;
 
         try
         {
-            if (!File.Exists(AppSettings.DefaultSettingsPath))
+            bool? saved = window.ShowDialog();
+            if (saved == true && window.ResultSettings is not null)
             {
-                _settings.Save();
+                PersistAndApply(window.ResultSettings, window.ResultStartWithWindows);
             }
-
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = AppSettings.DefaultSettingsPath,
-                UseShellExecute = true
-            });
         }
-        catch (Exception ex)
+        finally
         {
-            _trayService?.ShowNotification("Cannot open settings", ex.Message);
+            window.SettingsApplied -= PersistAndApply;
+            _settingsWindow = null;
         }
-    }
-
-    private void OnReloadSettingsRequested()
-    {
-        ApplyReloadedSettings(showNotification: true);
     }
 
     private void RefreshSettingsIfChanged()

@@ -75,6 +75,7 @@ public sealed class AnnotationDocument
     private abstract record UndoEntry;
     private sealed record AddedEntry(Guid Id) : UndoEntry;
     private sealed record ReplacedEntry(AnnotationItem Previous) : UndoEntry;
+    private sealed record RemovedEntry(AnnotationItem Item, int Index) : UndoEntry;
 
     private readonly List<AnnotationItem> _items = [];
     private readonly Stack<UndoEntry> _undoStack = new();
@@ -219,6 +220,24 @@ public sealed class AnnotationDocument
         return false;
     }
 
+    public bool RemoveItem(Guid id, bool recordUndo = true)
+    {
+        int index = _items.FindIndex(i => i.Id == id);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        var removed = _items[index];
+        _items.RemoveAt(index);
+        if (recordUndo)
+        {
+            _undoStack.Push(new RemovedEntry(removed, index));
+        }
+
+        return true;
+    }
+
     public void RecordUndoSnapshot(AnnotationItem previousState)
     {
         _undoStack.Push(new ReplacedEntry(previousState));
@@ -263,6 +282,10 @@ public sealed class AnnotationDocument
                         return true;
                     }
                     break;
+
+                case RemovedEntry removed:
+                    _items.Insert(Math.Clamp(removed.Index, 0, _items.Count), removed.Item);
+                    return true;
             }
         }
 

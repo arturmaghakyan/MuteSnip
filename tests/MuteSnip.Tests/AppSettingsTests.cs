@@ -1,6 +1,8 @@
 using System.IO;
 using MuteSnip.Configuration;
 using MuteSnip.Export;
+using MuteSnip.Privacy;
+using MuteSnip.Settings;
 using MuteSnip.SystemIntegration;
 
 namespace MuteSnip.Tests;
@@ -189,4 +191,297 @@ public class AppSettingsTests
         }
     }
 
+    [Fact]
+    public void SaveAndLoad_PreservesSanitizeContextUrlAndPercentAnnotationSize()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), $"mutesnip_size_{Guid.NewGuid():N}.json");
+        try
+        {
+            var settings = new AppSettings
+            {
+                OutputDirectory = @"D:\MuteSnipShots",
+                FileNameMask = "MuteSnip_{yyyy-MM-dd_HH-mm-ss}",
+                SanitizeContextUrl = false,
+                AnnotationSize = "120%",
+                CaptureHotkey = "Ctrl+Shift+S"
+            };
+
+            settings.Save(tempFile);
+            var loaded = AppSettings.Load(tempFile);
+
+            Assert.False(loaded.SanitizeContextUrl);
+            Assert.Equal("120%", loaded.AnnotationSize);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("50%", "50%")]
+    [InlineData("200%", "200%")]
+    [InlineData("S", "S")]
+    [InlineData("M", "M")]
+    [InlineData("L", "L")]
+    [InlineData("40%", "M")]
+    [InlineData("250%", "M")]
+    [InlineData("not-a-size", "M")]
+    public void Load_AnnotationSize_AcceptsLegacyCodesAndPercentages(string stored, string expected)
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), $"mutesnip_annotationsize_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tempFile, $$"""
+                {
+                  "OutputDirectory": "D:\\MuteSnipShots",
+                  "FileNameMask": "MuteSnip_{yyyy-MM-dd_HH-mm-ss}",
+                  "CaptureHotkey": "Ctrl+Shift+S",
+                  "AnnotationSize": "{{stored}}"
+                }
+                """);
+
+            var loaded = AppSettings.Load(tempFile);
+
+            Assert.Equal(expected, loaded.AnnotationSize);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+
+    private static AppSettings CreateValidDraft() => new()
+    {
+        OutputDirectory = @"D:\MuteSnipShots",
+        FileNameMask = "MuteSnip_{yyyy-MM-dd_HH-mm-ss}",
+        CaptureHotkey = "Ctrl+Shift+S"
+    };
+
+    [Fact]
+    public void ValidateDraft_ReturnsValidForDefaultSettings()
+    {
+        var result = SettingsWindow.ValidateDraft(CreateValidDraft());
+
+        Assert.True(result.IsValid);
+        Assert.Null(result.ErrorMessage);
+    }
+
+    [Fact]
+    public void ValidateDraft_AcceptsValidCustomRules()
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules = new CustomPiiRulesConfig
+        {
+            RegexPatterns =
+            [
+                new CustomPiiRegexRule
+                {
+                    Name = "Order ID",
+                    Pattern = @"\bORD-\d{4}\b",
+                    IgnoreCase = true
+                }
+            ],
+            FieldLabels =
+            [
+                new CustomPiiFieldLabelRule
+                {
+                    Label = "Customer",
+                    IsTableColumn = false
+                }
+            ],
+            AllowlistPatterns = [@"example\.com"],
+            IgnoreLabels = ["Status"]
+        };
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.True(result.IsValid);
+        Assert.Null(result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ValidateDraft_RejectsEmptyOutputDirectory(string outputDirectory)
+    {
+        var draft = CreateValidDraft();
+        draft.OutputDirectory = outputDirectory;
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ValidateDraft_RejectsEmptyFileNameMask(string fileNameMask)
+    {
+        var draft = CreateValidDraft();
+        draft.FileNameMask = fileNameMask;
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Ctrl+Shift")]
+    [InlineData("Ctrl+A+B")]
+    [InlineData("NotAKey")]
+    public void ValidateDraft_RejectsInvalidCaptureHotkey(string hotkey)
+    {
+        var draft = CreateValidDraft();
+        draft.CaptureHotkey = hotkey;
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ValidateDraft_RejectsRegexRuleWithEmptyName(string name)
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.RegexPatterns.Add(new CustomPiiRegexRule
+        {
+            Name = name,
+            Pattern = @"\d{4}"
+        });
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ValidateDraft_RejectsRegexRuleWithEmptyPattern(string pattern)
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.RegexPatterns.Add(new CustomPiiRegexRule
+        {
+            Name = "Custom",
+            Pattern = pattern
+        });
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ValidateDraft_RejectsFieldLabelWithEmptyLabel(string label)
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.FieldLabels.Add(new CustomPiiFieldLabelRule
+        {
+            Label = label
+        });
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Fact]
+    public void ValidateDraft_RejectsInvalidRegexPatternFromCompileWarnings()
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.RegexPatterns.Add(new CustomPiiRegexRule
+        {
+            Name = "Broken",
+            Pattern = "("
+        });
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Fact]
+    public void ValidateDraft_RejectsMissingRegexGroupNameFromCompileWarnings()
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.RegexPatterns.Add(new CustomPiiRegexRule
+        {
+            Name = "Grouped",
+            Pattern = @"(\d{4})",
+            GroupName = "MissingGroup"
+        });
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Fact]
+    public void ValidateDraft_RejectsInvalidAllowlistPatternFromCompileWarnings()
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.AllowlistPatterns.Add("[");
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Fact]
+    public void ValidateDraft_AcceptsLookaroundRegexEvenWhenNonBacktrackingFallbackWarningEmitted()
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.RegexPatterns.Add(new CustomPiiRegexRule
+        {
+            Name = "Lookbehind ID",
+            Pattern = @"(?<=ID=)\d{4}"
+        });
+
+        // Sanity check: the pattern is valid but emits the informational NonBacktracking fallback warning.
+        var compiled = CompiledCustomPiiRules.Compile(draft.CustomPiiRules);
+        Assert.Contains(compiled.Warnings, w => w.Contains("unsupported by NonBacktracking", StringComparison.OrdinalIgnoreCase));
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.True(result.IsValid);
+        Assert.Null(result.ErrorMessage);
+    }
+
+    [Fact]
+    public void ValidateDraft_StillRejectsBrokenRegexSyntaxWhenNonBacktrackingFallbackWarningsAreIgnored()
+    {
+        var draft = CreateValidDraft();
+        draft.CustomPiiRules.RegexPatterns.Add(new CustomPiiRegexRule
+        {
+            Name = "UnclosedGroup",
+            Pattern = "[unclosed"
+        });
+
+        var result = SettingsWindow.ValidateDraft(draft);
+
+        Assert.False(result.IsValid);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
 }

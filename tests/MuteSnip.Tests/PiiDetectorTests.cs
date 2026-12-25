@@ -695,4 +695,91 @@ public class PiiDetectorTests
         var match = Assert.Single(matches);
         Assert.Equal("Handle", match.Category);
     }
+
+    [Fact]
+    public void Detect_IgnoresDbeaverVerticalColumnListSchemaMetadata()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "id")),
+            MakeRowCells(48, (20, "phone")),
+            MakeRowCells(76, (20, "avatar_url")),
+            MakeRowCells(104, (20, "created_at"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(600, 200));
+
+        Assert.DoesNotContain(matches, m => m.Sample == "avatar_url");
+        Assert.Empty(matches);
+    }
+
+    [Fact]
+    public void Detect_IgnoresDbeaverColumnMetadataTableTypesAndConstraints()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "phone"), (180, "varchar(50)"), (340, "NOT NULL")),
+            MakeRowCells(56, (20, "email"), (180, "text"), (340, "NULL"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 220));
+
+        Assert.DoesNotContain(matches, m => m.Sample is "varchar(50)" or "text" or "NOT NULL" or "NULL");
+        Assert.Empty(matches);
+    }
+
+    [Fact]
+    public void Detect_StillFindsRealPhoneFormValuesWithDigitsOrMasks()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Phone")),
+            MakeRowCells(48, (20, "+7 (999) 123-45-67")),
+            MakeRowCells(90, (20, "Phone")),
+            MakeRowCells(118, (20, "•••• 4567"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 240));
+
+        Assert.Contains(matches, m => m.Category == "Phone" && m.Sample == "+7 (999) 123-45-67");
+        Assert.Contains(matches, m => m.Category == "Phone" && m.Sample == "•••• 4567");
+    }
+
+    [Fact]
+    public void Detect_StillFindsUnderscoredSecretValuesBelowSecretLabels()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "API Key")),
+            MakeRowCells(48, (20, "sk_live_1234567890abcdef"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(700, 160));
+
+        var match = Assert.Single(matches);
+        Assert.Equal("API Key", match.Category);
+        Assert.Equal("sk_live_1234567890abcdef", match.Sample);
+    }
+
+    [Fact]
+    public void Detect_FindsCredentialValuesThatLookLikeSqlMetadataUnderSecretLabels()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "API Key")),
+            MakeRowCells(48, (20, "my_api_key_value")),
+            MakeRowCells(120, (20, "Password")),
+            MakeRowCells(148, (20, "default")),
+            MakeRowCells(220, (20, "phone")),
+            MakeRowCells(248, (20, "avatar_url")),
+            MakeRowCells(320, (20, "phone"), (200, "varchar(50)"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(900, 400));
+
+        Assert.Contains(matches, m => m.Category == "API Key" && m.Sample == "my_api_key_value");
+        Assert.Contains(matches, m => m.Category == "Secret" && m.Sample == "default");
+        Assert.DoesNotContain(matches, m => m.Sample == "avatar_url");
+        Assert.DoesNotContain(matches, m => m.Sample == "varchar(50)");
+    }
 }

@@ -330,6 +330,92 @@ public class OverlayLayoutTests
         Assert.Equal(expected, OverlayWindow.StepStrokeSize(current, delta));
     }
 
+    [Fact]
+    public void ComputeTopCenteredToolbarPosition_NormalMonitor_CentersHorizontallyNearTop()
+    {
+        var monitor = new Rect(0, 0, 1920, 1032);
+
+        var pos = OverlayWindow.ComputeTopCenteredToolbarPosition(monitor, toolbarWidth: 360, toolbarHeight: 40);
+
+        Assert.Equal(780, pos.X);
+        Assert.Equal(14, pos.Y);
+    }
+
+    [Fact]
+    public void ComputeTopCenteredToolbarPosition_SecondMonitor_CentersWithinActiveMonitor()
+    {
+        // Left monitor [0..1920], right monitor [1920..3840]
+        var rightMonitor = new Rect(1920, 0, 1920, 1032);
+        const double toolbarWidth = 360;
+        const double toolbarHeight = 40;
+
+        var pos = OverlayWindow.ComputeTopCenteredToolbarPosition(rightMonitor, toolbarWidth, toolbarHeight);
+
+        Assert.Equal(1920 + 780, pos.X);
+        Assert.Equal(14, pos.Y);
+        Assert.True(rightMonitor.Contains(new Rect(pos.X, pos.Y, toolbarWidth, toolbarHeight)));
+    }
+
+    [Fact]
+    public void ComputeTopCenteredToolbarPosition_NarrowMonitor_ClampsInsideMonitor()
+    {
+        var narrowMonitor = new Rect(1920, 40, 400, 300);
+
+        var pos = OverlayWindow.ComputeTopCenteredToolbarPosition(narrowMonitor, toolbarWidth: 460, toolbarHeight: 40);
+
+        Assert.Equal(1930, pos.X);
+        Assert.Equal(54, pos.Y);
+    }
+
+    [Theory]
+    [InlineData(AnnotationTool.Blur, true)]
+    [InlineData(AnnotationTool.Rectangle, false)]
+    [InlineData(AnnotationTool.Ellipse, false)]
+    [InlineData(AnnotationTool.Line, false)]
+    [InlineData(AnnotationTool.Arrow, false)]
+    [InlineData(AnnotationTool.StepBadge, false)]
+    [InlineData(AnnotationTool.Highlighter, false)]
+    [InlineData(AnnotationTool.Text, false)]
+    public void ShouldShowDisabledBlurIndicators_OnlyWhenBlurToolIsActive(AnnotationTool activeTool, bool expected)
+    {
+        Assert.Equal(expected, OverlayWindow.ShouldShowDisabledBlurIndicators(activeTool));
+    }
+
+    [Theory]
+    [InlineData(AnnotationTool.Rectangle, true)]
+    [InlineData(AnnotationTool.Ellipse, true)]
+    [InlineData(AnnotationTool.Line, true)]
+    [InlineData(AnnotationTool.Arrow, true)]
+    [InlineData(AnnotationTool.Blur, false)]
+    [InlineData(AnnotationTool.StepBadge, false)]
+    [InlineData(AnnotationTool.Highlighter, false)]
+    [InlineData(AnnotationTool.Text, false)]
+    public void IsShapeTool_MatchesOnlyShapeTools(AnnotationTool tool, bool expected)
+    {
+        Assert.Equal(expected, OverlayWindow.IsShapeTool(tool));
+    }
+
+    [Theory]
+    [InlineData("S", 70)]
+    [InlineData("M", 100)]
+    [InlineData("L", 150)]
+    [InlineData(" s ", 70)]
+    [InlineData("70%", 70)]
+    [InlineData("120%", 120)]
+    [InlineData("120", 120)]
+    [InlineData("50%", 50)]
+    [InlineData("200%", 200)]
+    [InlineData("20%", 50)]
+    [InlineData("300%", 200)]
+    [InlineData("", 100)]
+    [InlineData("   ", 100)]
+    [InlineData(null, 100)]
+    [InlineData("bogus", 100)]
+    public void ParseAnnotationSizePercent_MapsLegacyCodesAndPercentageStrings(string? raw, int expected)
+    {
+        Assert.Equal(expected, OverlayWindow.ParseAnnotationSizePercent(raw));
+    }
+
     private static PiiMatch MakePiiMatch(int x, int y, int width, int height, string category) =>
         new(category, "sample", new DrawingRectangle(x, y, width, height));
 }
