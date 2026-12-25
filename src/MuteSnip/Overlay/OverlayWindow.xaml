@@ -448,13 +448,26 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- QA footer quick toggle (1-click) -->
+                    <!-- QA footer quick toggle (1-click, vector footer bar icon) -->
                     <Button x:Name="QaFooterQuickButton"
                             Style="{StaticResource ToolbarButtonStyle}"
+                            MinWidth="30"
                             Padding="7,4"
                             local:OverlayWindow.HintText="QA Footer (F) — Append OS, app &amp; sanitized URL bar"
                             Click="ToggleFooterButton_Click">
-                        <TextBlock Text="QA" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Grid Width="14" Height="13" VerticalAlignment="Center">
+                            <Rectangle x:Name="QaFooterIconFrame"
+                                       Width="14" Height="12"
+                                       RadiusX="1.8" RadiusY="1.8"
+                                       Stroke="#E2E8F0" StrokeThickness="1.5"
+                                       VerticalAlignment="Center" />
+                            <Border x:Name="QaFooterIconBar"
+                                    Height="3.5"
+                                    CornerRadius="0,0,1,1"
+                                    Background="#94A3B8"
+                                    VerticalAlignment="Bottom"
+                                    Margin="1.2,0,1.2,1.2" />
+                        </Grid>
                     </Button>
 
                     <!-- Undo -->

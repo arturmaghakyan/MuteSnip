@@ -1509,7 +1509,8 @@ public static partial class PiiDetector
 
         foreach (var (idx, seg) in candidates)
         {
-            if (labelIndices.ContainsKey(idx))
+            if (labelIndices.ContainsKey(idx)
+                || OverlapsAnyOtherLabel(segments, labelIndices, seg.Bounds, labelIndex))
             {
                 break;
             }
@@ -1548,6 +1549,28 @@ public static partial class PiiDetector
         return result;
     }
 
+    private static bool OverlapsAnyOtherLabel(
+        List<TextSegment> segments,
+        Dictionary<int, (string NormalizedLabel, string Category)> labelIndices,
+        Rectangle candidateBounds,
+        int excludeLabelIndex)
+    {
+        foreach (int otherLabelIndex in labelIndices.Keys)
+        {
+            if (otherLabelIndex == excludeLabelIndex)
+            {
+                continue;
+            }
+
+            if (OverlapsBounds(segments[otherLabelIndex].Bounds, candidateBounds))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static TextSegment? FindFormValueBelow(
         List<TextSegment> segments,
         int labelIndex,
@@ -1567,7 +1590,9 @@ public static partial class PiiDetector
             }
 
             var cand = segments[i];
-            if (OverlapsBounds(label, cand.Bounds) || IsIgnorableUiText(cand.Text))
+            if (OverlapsBounds(label, cand.Bounds)
+                || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex)
+                || IsIgnorableUiText(cand.Text))
             {
                 continue;
             }
@@ -1602,7 +1627,9 @@ public static partial class PiiDetector
                 }
 
                 var cand = segments[i];
-                if (IsIgnorableUiText(cand.Text) || !OverlapsBounds(best.Bounds, cand.Bounds))
+                if (IsIgnorableUiText(cand.Text)
+                    || !OverlapsBounds(best.Bounds, cand.Bounds)
+                    || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex))
                 {
                     continue;
                 }
@@ -1641,7 +1668,9 @@ public static partial class PiiDetector
             }
 
             var cand = segments[i];
-            if (OverlapsBounds(label, cand.Bounds) || IsIgnorableUiText(cand.Text))
+            if (OverlapsBounds(label, cand.Bounds)
+                || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex)
+                || IsIgnorableUiText(cand.Text))
             {
                 continue;
             }
@@ -1675,7 +1704,9 @@ public static partial class PiiDetector
                 }
 
                 var cand = segments[i];
-                if (IsIgnorableUiText(cand.Text) || !OverlapsBounds(best.Bounds, cand.Bounds))
+                if (IsIgnorableUiText(cand.Text)
+                    || !OverlapsBounds(best.Bounds, cand.Bounds)
+                    || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex))
                 {
                     continue;
                 }

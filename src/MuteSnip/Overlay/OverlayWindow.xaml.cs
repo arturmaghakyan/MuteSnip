@@ -1927,9 +1927,12 @@ public partial class OverlayWindow : Window
 
         string contextSummary = ContextFormatter.FormatTooltipSummary(_context);
         SetToolButtonActive(QaFooterQuickButton, _includeContextFooter, activeBg, activeBorder);
-        QaFooterQuickButton.Foreground = _includeContextFooter
+        QaFooterIconFrame.Stroke = _includeContextFooter
             ? new SolidColorBrush(WpfColor.FromRgb(248, 250, 252))
             : defaultFg;
+        QaFooterIconBar.Background = _includeContextFooter
+            ? activeBorder
+            : new SolidColorBrush(WpfColor.FromRgb(148, 163, 184));
 
         string footerState = _includeContextFooter ? "ON" : "OFF";
         SetHintText(QaFooterQuickButton, $"QA Footer: {footerState} (F) — Append OS, app & sanitized URL bar\n\n{contextSummary}");

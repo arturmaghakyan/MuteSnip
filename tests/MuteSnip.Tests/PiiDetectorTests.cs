@@ -885,4 +885,28 @@ public class PiiDetectorTests
         Assert.Empty(PiiDetector.Detect(verticalList, new Size(600, 240)));
         Assert.Empty(PiiDetector.Detect(metadataTable, new Size(700, 240)));
     }
+
+    [Fact]
+    public void Detect_TableColumnScan_StopsAtSecondLanguageOcrGhostOverlappingNextRowLabel()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Тип профиля*"), (260, "Фамилия*"), (500, "Имя*")),
+            MakeRowCells(48, (20, "Базовый тариф"), (260, "Иванов"), (500, "Алексей")),
+            MakeRowCells(99, (260, "AaTa po>KAeHua")),
+            MakeRowCells(100, (20, "Отчество"), (260, "Дата рождения"), (500, "ИНН")),
+            MakeRowCells(128, (20, "Петрович"), (260, "01.02.1990"), (500, "000000000184"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(900, 260));
+
+        Assert.Contains(matches, m => m.Sample == "Иванов");
+        Assert.Contains(matches, m => m.Sample == "Алексей");
+        Assert.Contains(matches, m => m.Sample == "Петрович");
+        Assert.Contains(matches, m => m.Sample == "01.02.1990");
+        Assert.Contains(matches, m => m.Sample == "000000000184");
+        Assert.DoesNotContain(matches, m => m.Sample == "Дата рождения");
+        Assert.DoesNotContain(matches, m => m.Sample == "AaTa po>KAeHua");
+        Assert.DoesNotContain(matches, m => m.Sample == "Базовый тариф");
+    }
 }
