@@ -159,7 +159,9 @@ public static partial class PiiDetector
         "номер карты", "держатель карты", "владелец карты", "срок действия", "действительна до",
         "card number", "cardholder", "card holder", "expire date", "expiry date", "expiration date",
         "exp date", "valid thru", "cvv", "cvc", "cvv2", "cvc2", "csc", "csc2", "security code",
-        "email", "e-mail", "phone number", "ssn", "iban", "account number", "password"
+        "email", "e-mail", "phone", "phone number", "ssn", "iban", "account number", "password",
+        "first name", "last name", "middle name", "full name", "surname",
+        "фамилия", "имя", "отчество", "фио", "телефон", "мобильный телефон"
     };
 
     public static IReadOnlyList<PiiMatch> Detect(
@@ -1507,7 +1509,8 @@ public static partial class PiiDetector
 
         foreach (var (idx, seg) in candidates)
         {
-            if (labelIndices.ContainsKey(idx))
+            if (labelIndices.ContainsKey(idx)
+                || OverlapsAnyOtherLabel(segments, labelIndices, seg.Bounds, labelIndex))
             {
                 break;
             }
@@ -1546,6 +1549,28 @@ public static partial class PiiDetector
         return result;
     }
 
+    private static bool OverlapsAnyOtherLabel(
+        List<TextSegment> segments,
+        Dictionary<int, (string NormalizedLabel, string Category)> labelIndices,
+        Rectangle candidateBounds,
+        int excludeLabelIndex)
+    {
+        foreach (int otherLabelIndex in labelIndices.Keys)
+        {
+            if (otherLabelIndex == excludeLabelIndex)
+            {
+                continue;
+            }
+
+            if (OverlapsBounds(segments[otherLabelIndex].Bounds, candidateBounds))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static TextSegment? FindFormValueBelow(
         List<TextSegment> segments,
         int labelIndex,
@@ -1565,7 +1590,9 @@ public static partial class PiiDetector
             }
 
             var cand = segments[i];
-            if (OverlapsBounds(label, cand.Bounds) || IsIgnorableUiText(cand.Text))
+            if (OverlapsBounds(label, cand.Bounds)
+                || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex)
+                || IsIgnorableUiText(cand.Text))
             {
                 continue;
             }
@@ -1600,7 +1627,9 @@ public static partial class PiiDetector
                 }
 
                 var cand = segments[i];
-                if (IsIgnorableUiText(cand.Text) || !OverlapsBounds(best.Bounds, cand.Bounds))
+                if (IsIgnorableUiText(cand.Text)
+                    || !OverlapsBounds(best.Bounds, cand.Bounds)
+                    || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex))
                 {
                     continue;
                 }
@@ -1639,7 +1668,9 @@ public static partial class PiiDetector
             }
 
             var cand = segments[i];
-            if (OverlapsBounds(label, cand.Bounds) || IsIgnorableUiText(cand.Text))
+            if (OverlapsBounds(label, cand.Bounds)
+                || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex)
+                || IsIgnorableUiText(cand.Text))
             {
                 continue;
             }
@@ -1673,7 +1704,9 @@ public static partial class PiiDetector
                 }
 
                 var cand = segments[i];
-                if (IsIgnorableUiText(cand.Text) || !OverlapsBounds(best.Bounds, cand.Bounds))
+                if (IsIgnorableUiText(cand.Text)
+                    || !OverlapsBounds(best.Bounds, cand.Bounds)
+                    || OverlapsAnyOtherLabel(segments, labelIndices, cand.Bounds, labelIndex))
                 {
                     continue;
                 }
@@ -1731,6 +1764,19 @@ public static partial class PiiDetector
     {
         string trimmed = raw.Trim();
 
+        // Strip leading database-grid column type icon prefixes (e.g. "A-Z ", "[A-Z] ", "ABC ", "123 ", "# ")
+        // only when followed by a letter so standalone values like "ABC" or "123" stay intact.
+        for (int i = 0; i < 2; i++)
+        {
+            string stripped = DbGridIconPrefixRegex().Replace(trimmed, string.Empty);
+            if (stripped.Length == trimmed.Length)
+            {
+                break;
+            }
+
+            trimmed = stripped;
+        }
+
         while (true)
         {
             string previous = trimmed;
@@ -1757,7 +1803,8 @@ public static partial class PiiDetector
             }
         }
 
-        trimmed = MultipleSpacesRegex().Replace(trimmed, " ");
+        trimmed = trimmed.Replace('_', ' ');
+        trimmed = MultipleSpacesRegex().Replace(trimmed, " ").Trim();
 
         // Normalize homoglyphs per space/hyphen-delimited sub-token. A token containing a
         // Latin-only letter (e.g. the "I" in "API") is Latin; otherwise a Cyrillic token may
@@ -2197,4 +2244,7 @@ public static partial class PiiDetector
 
     [GeneratedRegex(@"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$", RegexOptions.None, 250)]
     private static partial Regex SnakeCaseIdentifierRegex();
+
+    [GeneratedRegex(@"^\s*(?:[\[\(]?(?:a[-–—]?z|a2|abc|123|#)[\]\)]?)(?:\s*[|:]\s*|\s+)(?=[\p{L}])", RegexOptions.IgnoreCase, 250)]
+    private static partial Regex DbGridIconPrefixRegex();
 }

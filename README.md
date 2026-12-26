@@ -195,7 +195,8 @@ Run `MuteSnip.exe --help` for the full list of capture/redact options (`--monito
 | Tool | Purpose |
 |---|---|
 | `capture_screen` | Capture a monitor / window / region as a PNG with on-device PII Auto-Blur. Set `target: "window"` with `window_title`, `window_process`, or `window_handle` (from `list_windows`) to capture a specific window in the background via `PrintWindow` without stealing focus. |
-| `redact_image` | Redact PII in an existing image file offline. |
+| `redact_image` | Redact PII in an existing image file offline. Supports 2-step Vision-assisted redaction via `extra_boxes` (additional rectangles to mask) and `exclude_boxes` (suppress false positives when `AllowUnredacted: true`). |
+| `inspect_ocr_boxes` | Run on-device Windows OCR on a local image and return image dimensions, deduplicated word bounding boxes with `autoPiiCategory`, and reading-order text (fail-closed: PII words are masked as `[REDACTED]` unless `AllowUnredacted: true`). |
 | `get_qa_context` | Return OS version, active app, DPI, and sanitized browser URL. |
 | `list_monitors` | Enumerate connected monitors with dimensions and DPI. |
 | `list_windows` | Enumerate visible top-level windows (handle, title, process name, bounds) for background capture via `capture_screen`, without bringing them to the foreground. |

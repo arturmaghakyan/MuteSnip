@@ -21,6 +21,17 @@ public enum HeadlessCaptureTarget
     InputFile
 }
 
+public sealed record ManualBlurBox(Rectangle Bounds, string? Label = null);
+
+public sealed record AutoPiiBox(Rectangle Bounds, string Category);
+
+public sealed record HeadlessOcrInspectionResult(
+    int Width,
+    int Height,
+    IReadOnlyList<OcrLineBox> DeduplicatedLines,
+    IReadOnlyList<AutoPiiBox> AutoPiiBoxes,
+    IReadOnlyList<string> Warnings);
+
 public sealed record HeadlessCaptureRequest
 {
     public HeadlessCaptureTarget Target { get; init; } = HeadlessCaptureTarget.AllMonitors;
@@ -45,6 +56,8 @@ public sealed record HeadlessCaptureRequest
     public bool CollectContext { get; init; } = false;
     public AppSettings? Settings { get; init; }
     public CompiledCustomPiiRules? CustomPiiRules { get; init; }
+    public IReadOnlyList<ManualBlurBox>? ExtraBlurBoxes { get; init; }
+    public IReadOnlyList<Rectangle>? ExcludeBlurBoxes { get; init; }
 }
 
 public sealed record HeadlessCaptureResult(
@@ -59,7 +72,9 @@ public sealed record HeadlessCaptureResult(
     bool AutoBlurApplied,
     RedactionStyle RedactionStyle,
     QaContext? Context,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    int ExtraBoxesApplied = 0,
+    int AutoMatchesExcluded = 0);
 
 public sealed class HeadlessCapturePipeline
 {
@@ -118,7 +133,15 @@ public sealed class HeadlessCapturePipeline
         try
         {
             int piiCount = 0;
+            int extraBoxesApplied = 0;
+            int autoMatchesExcluded = 0;
             var piiCategories = new List<string>();
+            var distinctCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var doc = new AnnotationDocument
+            {
+                IsBlurEnabled = true,
+                RedactionStyle = request.RedactionStyle
+            };
 
             if (request.AutoBlur)
             {
@@ -129,33 +152,55 @@ public sealed class HeadlessCapturePipeline
                     new Size(workingBitmap.Width, workingBitmap.Height),
                     customRules: customRules);
 
-                piiCount = matches.Count;
-                if (matches.Count > 0)
+                foreach (var match in matches)
                 {
-                    var distinctCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    var doc = new AnnotationDocument
+                    if (request.ExcludeBlurBoxes is { Count: > 0 }
+                        && ShouldExcludeMatch(match.Bounds, request.ExcludeBlurBoxes))
                     {
-                        IsBlurEnabled = true,
-                        RedactionStyle = request.RedactionStyle
-                    };
-
-                    foreach (var match in matches)
-                    {
-                        distinctCategories.Add(match.Category);
-                        doc.AddBlurRegion(match.Bounds, strength: 14, label: match.Category);
+                        autoMatchesExcluded++;
+                        continue;
                     }
 
-                    piiCategories.AddRange(distinctCategories.OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
-
-                    var rendered = AnnotationRenderer.Render(workingBitmap, doc);
-                    if (ownsWorkingBitmap)
-                    {
-                        workingBitmap.Dispose();
-                    }
-
-                    workingBitmap = rendered;
-                    ownsWorkingBitmap = true;
+                    piiCount++;
+                    distinctCategories.Add(match.Category);
+                    doc.AddBlurRegion(match.Bounds, strength: 14, label: match.Category);
                 }
+            }
+
+            if (request.ExtraBlurBoxes is { Count: > 0 })
+            {
+                var imageBounds = new Rectangle(0, 0, workingBitmap.Width, workingBitmap.Height);
+                foreach (var extraBox in request.ExtraBlurBoxes)
+                {
+                    var clamped = Rectangle.Intersect(extraBox.Bounds, imageBounds);
+                    if (clamped.Width <= 0 || clamped.Height <= 0)
+                    {
+                        continue;
+                    }
+
+                    string label = string.IsNullOrWhiteSpace(extraBox.Label)
+                        ? "Vision/Manual"
+                        : extraBox.Label.Trim();
+
+                    piiCount++;
+                    extraBoxesApplied++;
+                    distinctCategories.Add(label);
+                    doc.AddBlurRegion(clamped, strength: 14, label: label);
+                }
+            }
+
+            if (piiCount > 0)
+            {
+                piiCategories.AddRange(distinctCategories.OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+
+                var rendered = AnnotationRenderer.Render(workingBitmap, doc);
+                if (ownsWorkingBitmap)
+                {
+                    workingBitmap.Dispose();
+                }
+
+                workingBitmap = rendered;
+                ownsWorkingBitmap = true;
             }
 
             if (request.IncludeFooter && qaContext is not null)
@@ -213,7 +258,9 @@ public sealed class HeadlessCapturePipeline
                 AutoBlurApplied: request.AutoBlur,
                 RedactionStyle: request.RedactionStyle,
                 Context: qaContext,
-                Warnings: warnings);
+                Warnings: warnings,
+                ExtraBoxesApplied: extraBoxesApplied,
+                AutoMatchesExcluded: autoMatchesExcluded);
         }
         finally
         {
@@ -222,6 +269,130 @@ public sealed class HeadlessCapturePipeline
                 workingBitmap.Dispose();
             }
         }
+    }
+
+    public async Task<HeadlessOcrInspectionResult> InspectImageOcrAsync(
+        string inputFilePath,
+        AppSettings? settings = null,
+        CompiledCustomPiiRules? customPiiRules = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(inputFilePath) || !File.Exists(inputFilePath))
+        {
+            throw new FileNotFoundException("Input image file was not found.", inputFilePath);
+        }
+
+        if (!WindowsOcrService.HasAvailableLanguages())
+        {
+            throw new InvalidOperationException(
+                "Windows OCR has no available language packs installed. Install a Windows language pack with OCR support.");
+        }
+
+        var effectiveSettings = settings ?? AppSettings.Load();
+        var effectiveRules = customPiiRules ?? CompiledCustomPiiRules.Compile(effectiveSettings.CustomPiiRules);
+        var warnings = new List<string>(effectiveRules.Warnings);
+
+        using var sourceBitmap = LoadInputBitmap(inputFilePath);
+        int width = sourceBitmap.Width;
+        int height = sourceBitmap.Height;
+
+        using var scanClone = (Bitmap)sourceBitmap.Clone();
+        var rawLines = await Task.Run(() => _ocrService.RecognizeAsync(scanClone), cancellationToken).ConfigureAwait(false);
+        var imageSize = new Size(width, height);
+        var deduplicatedLines = OcrTextExtractor.ExtractDeduplicatedLines(rawLines);
+
+        // Run PII detection on both raw OCR passes and the exact deduplicated lines being serialized
+        // so cross-pass visual row reconstruction can never introduce unmasked PII.
+        var rawMatches = PiiDetector.Detect(rawLines, imageSize, customRules: effectiveRules);
+        var dedupMatches = PiiDetector.Detect(deduplicatedLines, imageSize, customRules: effectiveRules);
+        var autoPiiBoxes = MergeAutoPiiBoxes(rawMatches, dedupMatches);
+
+        return new HeadlessOcrInspectionResult(
+            Width: width,
+            Height: height,
+            DeduplicatedLines: deduplicatedLines,
+            AutoPiiBoxes: autoPiiBoxes,
+            Warnings: warnings);
+    }
+
+    internal static IReadOnlyList<AutoPiiBox> MergeAutoPiiBoxes(
+        IReadOnlyList<PiiMatch> rawMatches,
+        IReadOnlyList<PiiMatch> dedupMatches)
+    {
+        var merged = new List<AutoPiiBox>(rawMatches.Count + dedupMatches.Count);
+        foreach (var match in rawMatches)
+        {
+            merged.Add(new AutoPiiBox(match.Bounds, match.Category));
+        }
+
+        foreach (var match in dedupMatches)
+        {
+            bool duplicate = merged.Any(existing =>
+                existing.Bounds == match.Bounds
+                && string.Equals(existing.Category, match.Category, StringComparison.OrdinalIgnoreCase));
+            if (!duplicate)
+            {
+                merged.Add(new AutoPiiBox(match.Bounds, match.Category));
+            }
+        }
+
+        return merged;
+    }
+
+    internal static bool ShouldExcludeMatch(Rectangle matchBounds, IReadOnlyList<Rectangle> excludeBoxes)
+    {
+        if (matchBounds.Width <= 0 || matchBounds.Height <= 0 || excludeBoxes.Count == 0)
+        {
+            return false;
+        }
+
+        double matchArea = (double)matchBounds.Width * matchBounds.Height;
+        foreach (var exclude in excludeBoxes)
+        {
+            if (exclude.Width <= 0 || exclude.Height <= 0)
+            {
+                continue;
+            }
+
+            var inter = Rectangle.Intersect(matchBounds, exclude);
+            if (inter.Width <= 0 || inter.Height <= 0)
+            {
+                continue;
+            }
+
+            double interArea = (double)inter.Width * inter.Height;
+            if (interArea / matchArea >= 0.25)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private const int MaxInputImageDimension = 16384;
+    private const long MaxInputImagePixels = 64_000_000;
+
+    private static Bitmap LoadInputBitmap(string inputFilePath)
+    {
+        using var loaded = new Bitmap(inputFilePath);
+        if (loaded.Width <= 0 || loaded.Height <= 0
+            || loaded.Width > MaxInputImageDimension
+            || loaded.Height > MaxInputImageDimension
+            || (long)loaded.Width * loaded.Height > MaxInputImagePixels)
+        {
+            throw new InvalidOperationException(
+                $"Input image dimensions ({loaded.Width}x{loaded.Height}) exceed the supported limit ({MaxInputImageDimension}px max edge, {MaxInputImagePixels:N0} max pixels).");
+        }
+
+        var copy = new Bitmap(loaded.Width, loaded.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(copy))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+        }
+
+        return copy;
     }
 
     private Bitmap AcquireSourceBitmap(HeadlessCaptureRequest request)
@@ -233,13 +404,7 @@ public sealed class HeadlessCapturePipeline
                 throw new FileNotFoundException("Input image file was not found.", request.InputFilePath);
             }
 
-            using var loaded = new Bitmap(request.InputFilePath);
-            var copy = new Bitmap(loaded.Width, loaded.Height, PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(copy))
-            {
-                g.CompositingMode = CompositingMode.SourceCopy;
-                g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
-            }
+            var copy = LoadInputBitmap(request.InputFilePath);
 
             if (request.Region is { } cropRect)
             {

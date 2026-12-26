@@ -782,4 +782,131 @@ public class PiiDetectorTests
         Assert.DoesNotContain(matches, m => m.Sample == "avatar_url");
         Assert.DoesNotContain(matches, m => m.Sample == "varchar(50)");
     }
+
+    [Theory]
+    [InlineData("A-Z first_name", "first name")]
+    [InlineData("[A-Z] last_name", "last name")]
+    [InlineData("ABC middle_name", "middle name")]
+    [InlineData("123 phone_number", "phone number")]
+    [InlineData("AZ email", "email")]
+    [InlineData("A2 first_name", "first name")]
+    [InlineData("# card_number", "card number")]
+    [InlineData("ABC", "abc")]
+    public void NormalizeLabel_StripsDbGridIconPrefixesAndReplacesUnderscores(string raw, string expected)
+    {
+        Assert.Equal(expected, PiiDetector.NormalizeLabel(raw));
+    }
+
+    [Fact]
+    public void Detect_FindsDatabaseGridNameAndContactColumnsWithIconPrefixes()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(
+                20,
+                (20, "id"),
+                (90, "A-Z first_name"),
+                (230, "A-Z last_name"),
+                (370, "A-Z middle_name"),
+                (520, "A-Z email"),
+                (700, "123 phone"),
+                (840, "status")),
+            MakeRowCells(
+                54,
+                (20, "101"),
+                (90, "Ivan"),
+                (230, "Orlov"),
+                (370, "Petrovich"),
+                (520, "ivan@example.org"),
+                (700, "+79990001122"),
+                (840, "active")),
+            MakeRowCells(
+                88,
+                (20, "102"),
+                (90, "Anna"),
+                (230, "Volkova"),
+                (370, "Sergeevna"),
+                (520, "anna@example.com"),
+                (700, "+12025550142"),
+                (840, "pending")),
+            MakeRowCells(
+                122,
+                (20, "103"),
+                (90, "Alex"),
+                (230, "Morozov"),
+                (370, "Ivanovich"),
+                (520, "alex@example.net"),
+                (700, "+79990001133"),
+                (840, "active"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(980, 220));
+
+        Assert.Contains(matches, m => m.Sample == "Ivan");
+        Assert.Contains(matches, m => m.Sample == "Anna");
+        Assert.Contains(matches, m => m.Sample == "Alex");
+        Assert.Contains(matches, m => m.Sample == "Orlov");
+        Assert.Contains(matches, m => m.Sample == "Volkova");
+        Assert.Contains(matches, m => m.Sample == "Morozov");
+        Assert.Contains(matches, m => m.Sample == "Petrovich");
+        Assert.Contains(matches, m => m.Sample == "Sergeevna");
+        Assert.Contains(matches, m => m.Sample == "Ivanovich");
+        Assert.Contains(matches, m => m.Sample == "ivan@example.org");
+        Assert.Contains(matches, m => m.Sample == "anna@example.com");
+        Assert.Contains(matches, m => m.Sample == "alex@example.net");
+        Assert.Contains(matches, m => m.Sample == "+79990001122");
+        Assert.Contains(matches, m => m.Sample == "+12025550142");
+        Assert.Contains(matches, m => m.Sample == "+79990001133");
+        Assert.DoesNotContain(matches, m => m.Sample is "101" or "102" or "103" or "active" or "pending");
+    }
+
+    [Fact]
+    public void Detect_IgnoresDbeaverColumnsTabWithNameColumnsAndSqlTypes()
+    {
+        var verticalList = new[]
+        {
+            MakeRowCells(20, (20, "id")),
+            MakeRowCells(48, (20, "first_name")),
+            MakeRowCells(76, (20, "last_name")),
+            MakeRowCells(104, (20, "middle_name")),
+            MakeRowCells(132, (20, "phone")),
+            MakeRowCells(160, (20, "avatar_url"))
+        };
+
+        var metadataTable = new[]
+        {
+            MakeRowCells(20, (20, "first_name"), (180, "varchar(50)"), (340, "NOT NULL")),
+            MakeRowCells(54, (20, "last_name"), (180, "varchar(50)"), (340, "NOT NULL")),
+            MakeRowCells(88, (20, "middle_name"), (180, "varchar(50)"), (340, "NULL")),
+            MakeRowCells(122, (20, "phone"), (180, "varchar(20)"), (340, "NULL")),
+            MakeRowCells(156, (20, "avatar_url"), (180, "text"), (340, "NULL"))
+        };
+
+        Assert.Empty(PiiDetector.Detect(verticalList, new Size(600, 240)));
+        Assert.Empty(PiiDetector.Detect(metadataTable, new Size(700, 240)));
+    }
+
+    [Fact]
+    public void Detect_TableColumnScan_StopsAtSecondLanguageOcrGhostOverlappingNextRowLabel()
+    {
+        var lines = new[]
+        {
+            MakeRowCells(20, (20, "Тип профиля*"), (260, "Фамилия*"), (500, "Имя*")),
+            MakeRowCells(48, (20, "Базовый тариф"), (260, "Иванов"), (500, "Алексей")),
+            MakeRowCells(99, (260, "AaTa po>KAeHua")),
+            MakeRowCells(100, (20, "Отчество"), (260, "Дата рождения"), (500, "ИНН")),
+            MakeRowCells(128, (20, "Петрович"), (260, "01.02.1990"), (500, "000000000184"))
+        };
+
+        var matches = PiiDetector.Detect(lines, new Size(900, 260));
+
+        Assert.Contains(matches, m => m.Sample == "Иванов");
+        Assert.Contains(matches, m => m.Sample == "Алексей");
+        Assert.Contains(matches, m => m.Sample == "Петрович");
+        Assert.Contains(matches, m => m.Sample == "01.02.1990");
+        Assert.Contains(matches, m => m.Sample == "000000000184");
+        Assert.DoesNotContain(matches, m => m.Sample == "Дата рождения");
+        Assert.DoesNotContain(matches, m => m.Sample == "AaTa po>KAeHua");
+        Assert.DoesNotContain(matches, m => m.Sample == "Базовый тариф");
+    }
 }

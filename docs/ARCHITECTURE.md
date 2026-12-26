@@ -60,9 +60,9 @@
 - `Configuration/` — `AppSettings` persisted as JSON in `%AppData%\MuteSnip\settings.json` with and normalization of values (file mask, hotkey, annotation size).
 - `Context/` — QA environment context collection: OS version/build, active app name & version, window title, resolution/DPI, and browser URL via Windows UI Automation, plus the Markdown formatter for bug-report snippets.
 - `Export/` — clipboard copy, PNG export, filename mask expansion (`MuteSnip_{yyyy-MM-dd_HH-mm-ss}.png`), and `ContextFooterRenderer` for the optional QA footer bar appended below the image.
-- `Mcp/` — local `stdio` `McpStdioServer` exposing `capture_screen`, `redact_image`, `get_qa_context`, and `list_monitors` with fail-closed redaction.
+- `Mcp/` — local `stdio` `McpStdioServer` exposing `capture_screen`, `redact_image` (with `extra_boxes` / `exclude_boxes`), `inspect_ocr_boxes`, `get_qa_context`, `list_monitors`, and `list_windows` with fail-closed redaction.
 - `Overlay/` — fullscreen WPF capture overlay: region selection, 8-point resize handles, floating draggable toolbar, keyboard shortcuts, PII highlight rendering, and live footer preview.
-- `Privacy/` — `WindowsOcrService` (local `Windows.Media.Ocr` wrapper with upscaling and dark-region contrast inversion), `PiiDetector` (personal/financial data, developer secrets, 2D form & card tables), `CustomPiiRules` (user-defined regex/field rules with allowlist & ignore labels), and `UrlSanitizer`.
+- `Privacy/` — `WindowsOcrService` (local `Windows.Media.Ocr` wrapper with upscaling and dark-region contrast inversion), `OcrTextExtractor` (multi-pass deduplication & `[REDACTED]` blur masking), `PiiDetector` (personal/financial data, developer secrets, 2D form & card tables), `CustomPiiRules` (user-defined regex/field rules with allowlist & ignore labels), and `UrlSanitizer`.
 - `SystemIntegration/` — WinForms system tray icon and menu, global hotkey registration (`RegisterHotKey`), and Windows startup registry management.
 
 ---
@@ -84,13 +84,16 @@
 - [x] QA environment context (OS, app, DPI, browser URL) as live footer and Markdown snippet, with URL sanitization.
 - [x] Local `settings.json` configuration with reload without restart.
 
-### v1.1 (Current)
+### v1.1 (Shipped)
 - [x] Custom company PII rules in `settings.json` (`CustomPiiRules`: regex patterns, field labels, allowlist & ignore labels).
 - [x] Headless CLI (`MuteSnip.exe capture --out ...` and `MuteSnip.exe redact ...`).
 - [x] Built-in local, privacy-safe MCP server (`stdio`) exposing already-redacted captures to AI coding agents.
+- [x] Compact Windows 11-style floating toolbar, native Fluent Dark `Settings` window, dark tray menu, and `winget`/`scoop` manifests (`v1.1.1`).
 
-### v1.2 (Planned)
-- [ ] Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints (local/on-premise models first; cloud strictly opt-in and off by default).
+### v1.2 (Current)
+- [x] Toolbar split-buttons (`🛡 PII | ▾`, `Copy | ▾`), vector footer/save icons, and `Copy Text (OCR)` with shared OCR cache and automatic `[REDACTED]` masking of blurred regions.
+- [x] DBeaver / database-grid table column recall (`first_name`/`last_name`/`middle_name` + icon prefix normalization).
+- [x] 2-step Vision-assisted MCP redaction (`inspect_ocr_boxes` + `redact_image` `extra_boxes` / `exclude_boxes`, fail-closed).
 
 ### v2.0 (Planned)
 - [ ] Cross-platform **macOS** support with native on-device OCR and Homebrew distribution.
