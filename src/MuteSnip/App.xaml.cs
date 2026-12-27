@@ -4,6 +4,7 @@ using System.Windows;
 using MuteSnip.Capture;
 using MuteSnip.Configuration;
 using MuteSnip.Context;
+using MuteSnip.Evidence;
 using MuteSnip.Export;
 using MuteSnip.Overlay;
 using MuteSnip.Privacy;
@@ -25,6 +26,8 @@ public partial class App : System.Windows.Application
     private AppSettings? _settings;
     private DateTime _settingsLastWriteUtc;
     private CompiledCustomPiiRules _customPiiRules = CompiledCustomPiiRules.Empty;
+    private readonly EvidenceSession _evidenceSession = new();
+    private bool _evidenceModeArmed;
     private bool _isCapturing;
     private bool _isDelayPending;
     private QaContext? _lastContext;
@@ -71,6 +74,9 @@ public partial class App : System.Windows.Application
         _trayService = new TrayService(_exporter.OutputDirectory, activeKeys, StartupManager.IsEnabled());
         _trayService.CaptureRequested += TriggerCapture;
         _trayService.DelayedCaptureRequested += OnDelayedCaptureRequested;
+        _trayService.CaptureEvidenceStepRequested += OnCaptureEvidenceStepRequested;
+        _trayService.FinishEvidenceRequested += OnFinishEvidenceFromTrayRequested;
+        _trayService.DiscardEvidenceRequested += OnDiscardEvidenceFromTrayRequested;
         _trayService.OpenImageRequested += OnOpenImageRequested;
         _trayService.PasteImageRequested += OnPasteImageRequested;
         _trayService.CopyLastMarkdownRequested += OnCopyLastMarkdownRequested;
@@ -442,9 +448,13 @@ public partial class App : System.Windows.Application
             _customPiiRules,
             autoBlurOnSelect,
             startPreSelected,
-            exportFormatLabel);
+            exportFormatLabel,
+            _evidenceSession.StepCount,
+            _evidenceSession.HasSteps || _evidenceModeArmed);
 
         bool? dialogResult = overlay.ShowDialog();
+        _evidenceModeArmed = false;
+
         if (_settings is not null &&
             (overlay.IncludeContextFooter != _settings.IncludeContextFooter
              || overlay.UseSolidRedaction != _settings.UseSolidRedaction
@@ -479,7 +489,155 @@ public partial class App : System.Windows.Application
                         "Screenshot saved",
                         $"{Path.GetFileName(result.FilePath)} ({result.Width}x{result.Height} px)");
                     break;
+
+                case OverlayAction.AddEvidenceStep:
+                    AddStepToEvidenceSession(cropped, overlay.CapturedContext, overlay.EvidenceStepCaption, finishAfterAdd: false);
+                    break;
+
+                case OverlayAction.FinishEvidence:
+                    AddStepToEvidenceSession(cropped, overlay.CapturedContext, overlay.EvidenceStepCaption, finishAfterAdd: true);
+                    break;
             }
+        }
+    }
+
+    private void OnCaptureEvidenceStepRequested()
+    {
+        if (_isCapturing || _isDelayPending)
+        {
+            return;
+        }
+
+        if (!_evidenceSession.CanAddStep)
+        {
+            _trayService?.ShowNotification(
+                "Evidence limit reached",
+                $"Maximum {EvidenceSession.MaxSteps} steps collected. Finish or discard the current session first.");
+            return;
+        }
+
+        _evidenceModeArmed = true;
+        TriggerCapture();
+    }
+
+    private void OnFinishEvidenceFromTrayRequested()
+    {
+        if (_isCapturing)
+        {
+            return;
+        }
+
+        ExportActiveEvidenceSession();
+    }
+
+    private void OnDiscardEvidenceFromTrayRequested()
+    {
+        if (_isCapturing)
+        {
+            return;
+        }
+
+        DiscardActiveEvidenceSession();
+    }
+
+    private void AddStepToEvidenceSession(
+        System.Drawing.Bitmap cropped,
+        QaContext context,
+        string? caption,
+        bool finishAfterAdd)
+    {
+        if (_exporter is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_evidenceSession.CanAddStep)
+            {
+                _trayService?.ShowNotification(
+                    "Evidence limit reached",
+                    $"Maximum {EvidenceSession.MaxSteps} steps already collected. Exporting current session.");
+                ExportActiveEvidenceSession();
+                return;
+            }
+
+            var step = _evidenceSession.AddStep(
+                cropped,
+                context,
+                _exporter.Format,
+                _exporter.JpegQuality,
+                caption);
+            _evidenceModeArmed = false;
+            _trayService?.UpdateEvidenceState(_evidenceSession.StepCount);
+
+            if (finishAfterAdd || !_evidenceSession.CanAddStep)
+            {
+                ExportActiveEvidenceSession();
+                return;
+            }
+
+            string keys = _hotkeyManager?.GetActiveHotkeysLabel() ?? "capture hotkey";
+            _trayService?.ShowNotification(
+                $"Evidence step {step.StepNumber} recorded",
+                $"Press {keys} for step {_evidenceSession.NextStepNumber}, or finish from the tray menu.");
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("Evidence step failed", ex.Message);
+        }
+    }
+
+    private void ExportActiveEvidenceSession()
+    {
+        if (_exporter is null || !_evidenceSession.HasSteps)
+        {
+            _trayService?.ShowNotification("No Evidence steps", "Record at least one step first (Ctrl+Enter in editor).");
+            return;
+        }
+
+        try
+        {
+            var exported = _evidenceSession.Export(_exporter.OutputDirectory);
+            _evidenceModeArmed = false;
+            _trayService?.UpdateEvidenceState(0);
+
+            bool copiedToClipboard = false;
+            try
+            {
+                System.Windows.Clipboard.SetText(exported.Markdown);
+                copiedToClipboard = true;
+            }
+            catch
+            {
+                // Clipboard may be temporarily locked by another process; files on disk remain intact.
+            }
+
+            string folderName = Path.GetFileName(exported.DirectoryPath);
+            string stepWord = exported.StepCount == 1 ? "step" : "steps";
+            string clipboardNote = copiedToClipboard ? "Markdown copied to clipboard." : "Saved EVIDENCE.md to folder.";
+            _trayService?.ShowNotification(
+                $"Evidence exported ({exported.StepCount} {stepWord})",
+                $"{folderName}\\EVIDENCE.md • {clipboardNote}");
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("Evidence export failed", ex.Message);
+        }
+    }
+
+    private void DiscardActiveEvidenceSession()
+    {
+        int count = _evidenceSession.StepCount;
+        _evidenceSession.Clear();
+        _evidenceModeArmed = false;
+        _trayService?.UpdateEvidenceState(0);
+
+        if (count > 0)
+        {
+            _trayService?.ShowNotification(
+                "Evidence session discarded",
+                $"Cleared {count} {(count == 1 ? "step" : "steps")} without writing files.");
         }
     }
 

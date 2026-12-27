@@ -526,23 +526,55 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Save (vector floppy-disk icon) -->
-                    <Button x:Name="SaveButton"
-                            Style="{StaticResource ToolbarButtonStyle}"
-                            MinWidth="30"
-                            Padding="7,4"
-                            local:OverlayWindow.HintText="Save (Ctrl+S) — Save PNG to default folder"
-                            Click="SaveButton_Click">
-                        <Path Data="M 2.5,1.5 L 10,1.5 L 12.5,4 L 12.5,11.5 C 12.5,12.1 12.1,12.5 11.5,12.5 L 2.5,12.5 C 1.9,12.5 1.5,12.1 1.5,11.5 L 1.5,2.5 C 1.5,1.9 1.9,1.5 2.5,1.5 Z M 4.5,1.5 L 4.5,5 L 9.5,5 L 9.5,1.5 M 4,12.5 L 4,8.5 L 10,8.5 L 10,12.5"
-                              Stroke="#F8FAFC"
-                              StrokeThickness="1.5"
-                              StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round"
-                              Width="14"
-                              Height="14"
-                              VerticalAlignment="Center" />
-                    </Button>
+                    <!-- Save split-button: floppy icon saves image; chevron opens Save / Evidence Story Mode -->
+                    <Border x:Name="SaveSplitGroup"
+                            CornerRadius="6"
+                            BorderThickness="1"
+                            BorderBrush="Transparent"
+                            Margin="1.5,0"
+                            VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="SaveButton"
+                                    Style="{StaticResource ToolbarButtonStyle}"
+                                    BorderThickness="0"
+                                    MinWidth="28"
+                                    Padding="6,4"
+                                    Margin="0"
+                                    local:OverlayWindow.HintText="Save (Ctrl+S) — Save PNG to default folder"
+                                    Click="SaveButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="M 2.5,1.5 L 10,1.5 L 12.5,4 L 12.5,11.5 C 12.5,12.1 12.1,12.5 11.5,12.5 L 2.5,12.5 C 1.9,12.5 1.5,12.1 1.5,11.5 L 1.5,2.5 C 1.5,1.9 1.9,1.5 2.5,1.5 Z M 4.5,1.5 L 4.5,5 L 9.5,5 L 9.5,1.5 M 4,12.5 L 4,8.5 L 10,8.5 L 10,12.5"
+                                          Stroke="#F8FAFC"
+                                          StrokeThickness="1.5"
+                                          StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round"
+                                          StrokeLineJoin="Round"
+                                          Width="14"
+                                          Height="14"
+                                          VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SaveEvidenceBadgeText"
+                                               Text="#1"
+                                               Foreground="#38BDF8"
+                                               FontSize="10.5"
+                                               FontWeight="Bold"
+                                               Margin="4,0,0,0"
+                                               VerticalAlignment="Center"
+                                               Visibility="Collapsed" />
+                                </StackPanel>
+                            </Button>
+                            <Border Width="1" Height="14" Background="#3A3A3A" VerticalAlignment="Center" />
+                            <Button x:Name="SaveDropdownButton"
+                                    Style="{StaticResource ToolbarButtonStyle}"
+                                    BorderThickness="0"
+                                    MinWidth="18"
+                                    Padding="4,4"
+                                    Margin="0"
+                                    local:OverlayWindow.HintText="Save &amp; Evidence Mode — Save image (Ctrl+S), Add step (Ctrl+Enter), Finish report (Ctrl+Shift+Enter)"
+                                    Click="SaveDropdownButton_Click">
+                                <TextBlock Text="▾" Foreground="#94A3B8" FontSize="9" VerticalAlignment="Center" />
+                            </Button>
+                        </StackPanel>
+                    </Border>
 
                     <!-- Cancel -->
                     <Button x:Name="CancelButton"
@@ -752,6 +784,79 @@
                 </StackPanel>
             </Border>
 
+            <Border x:Name="SavePopup"
+                    Visibility="Collapsed"
+                    Background="#F2202020"
+                    BorderBrush="#CC3A3A3A"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="4,4"
+                    Cursor="Arrow"
+                    MouseMove="ToolbarPopup_MouseMove"
+                    MouseLeave="EditorToolbar_MouseLeave">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
+                </Border.Effect>
+                <StackPanel MinWidth="242">
+                    <!-- Save single image -->
+                    <Button x:Name="SaveImageMenuButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            HorizontalContentAlignment="Left"
+                            Padding="10,4"
+                            local:OverlayWindow.HintText="Save Image (Ctrl+S) — Save single screenshot to default folder"
+                            Click="SaveButton_Click">
+                        <TextBlock x:Name="SaveImageMenuText" Text="Save Image (Ctrl+S)" />
+                    </Button>
+
+                    <Border Height="1" Background="#383838" Margin="6,4" />
+
+                    <!-- Optional caption for Evidence / Story step -->
+                    <Grid Margin="6,2,6,4">
+                        <TextBox x:Name="EvidenceCaptionBox"
+                                 MaxLength="160"
+                                 Padding="6,4"
+                                 Background="#141414"
+                                 Foreground="#F8FAFC"
+                                 CaretBrush="#38BDF8"
+                                 BorderBrush="#3A3A3A"
+                                 BorderThickness="1"
+                                 FontFamily="Segoe UI"
+                                 FontSize="11.5"
+                                 AcceptsReturn="False"
+                                 TextChanged="EvidenceCaptionBox_TextChanged"
+                                 PreviewKeyDown="EvidenceCaptionBox_PreviewKeyDown" />
+                        <TextBlock x:Name="EvidenceCaptionPlaceholder"
+                                   Text="Step 1 note (optional)…"
+                                   Foreground="#64748B"
+                                   FontFamily="Segoe UI"
+                                   FontSize="11"
+                                   Margin="8,0,8,0"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False" />
+                    </Grid>
+
+                    <!-- Add step to active Evidence session -->
+                    <Button x:Name="AddEvidenceStepButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            HorizontalContentAlignment="Left"
+                            Padding="10,4"
+                            local:OverlayWindow.HintText="Add to Evidence (Ctrl+Enter) — Record step and continue story"
+                            Click="AddEvidenceStepButton_Click">
+                        <TextBlock x:Name="AddEvidenceStepText" Text="Add to Evidence — Step 1 (Ctrl+Enter)" />
+                    </Button>
+
+                    <!-- Finish Evidence session & export folder + EVIDENCE.md -->
+                    <Button x:Name="FinishEvidenceButton"
+                            Style="{StaticResource ToolbarButtonStyle}"
+                            HorizontalContentAlignment="Left"
+                            Padding="10,4"
+                            local:OverlayWindow.HintText="Finish Evidence (Ctrl+Shift+Enter) — Save step, export folder + EVIDENCE.md &amp; copy Markdown"
+                            Click="FinishEvidenceButton_Click">
+                        <TextBlock x:Name="FinishEvidenceText" Text="Finish Evidence (1 step) (Ctrl+Shift+Enter)" />
+                    </Button>
+                </StackPanel>
+            </Border>
+
             <!-- Instant, Topmost-safe floating tooltip for toolbar controls -->
             <Border x:Name="ToolbarTooltipPill"
                     Visibility="Collapsed"
@@ -815,7 +920,8 @@
                     CornerRadius="8"
                     Padding="14,8"
                     IsHitTestVisible="False">
-                <TextBlock Text="Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
+                <TextBlock x:Name="HintBannerText"
+                           Text="Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
                            Foreground="#F8FAFC"
                            FontFamily="Segoe UI"
                            FontSize="13" />

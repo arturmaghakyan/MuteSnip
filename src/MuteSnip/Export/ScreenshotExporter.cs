@@ -111,8 +111,11 @@ public sealed class ScreenshotExporter
         return name + targetExt;
     }
 
-    public static void SaveBitmap(Bitmap bitmap, string fullPath, ExportImageFormat format, int jpegQuality = DefaultJpegQuality)
+    public static byte[] EncodeBitmap(Bitmap bitmap, ExportImageFormat format, int jpegQuality = DefaultJpegQuality)
     {
+        ArgumentNullException.ThrowIfNull(bitmap);
+
+        using var ms = new MemoryStream();
         if (format == ExportImageFormat.Jpeg)
         {
             int clampedQuality = Math.Clamp(jpegQuality, 50, 100);
@@ -131,17 +134,24 @@ public sealed class ScreenshotExporter
             {
                 using var encoderParams = new EncoderParameters(1);
                 encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, (long)clampedQuality);
-                flattened.Save(fullPath, jpegCodec, encoderParams);
+                flattened.Save(ms, jpegCodec, encoderParams);
             }
             else
             {
-                flattened.Save(fullPath, ImageFormat.Jpeg);
+                flattened.Save(ms, ImageFormat.Jpeg);
             }
 
-            return;
+            return ms.ToArray();
         }
 
-        bitmap.Save(fullPath, ImageFormat.Png);
+        bitmap.Save(ms, ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    public static void SaveBitmap(Bitmap bitmap, string fullPath, ExportImageFormat format, int jpegQuality = DefaultJpegQuality)
+    {
+        byte[] encoded = EncodeBitmap(bitmap, format, jpegQuality);
+        File.WriteAllBytes(fullPath, encoded);
     }
 
     public ExportResult Save(Bitmap croppedBitmap, DateTime? timestamp = null)

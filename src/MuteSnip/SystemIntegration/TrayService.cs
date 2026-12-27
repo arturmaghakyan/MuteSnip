@@ -4,6 +4,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using MuteSnip.Evidence;
 
 namespace MuteSnip.SystemIntegration;
 
@@ -16,11 +17,20 @@ public sealed class TrayService : IDisposable
     private readonly Icon _trayIcon;
     private readonly ContextMenuStrip _contextMenu;
     private readonly ToolStripMenuItem _captureMenuItem;
+    private readonly ToolStripMenuItem _evidenceMenu;
+    private readonly ToolStripMenuItem _evidenceCaptureStepItem;
+    private readonly ToolStripMenuItem _evidenceFinishItem;
+    private readonly ToolStripMenuItem _evidenceDiscardItem;
     private readonly ToolStripMenuItem _startupMenuItem;
     private string _outputDirectory;
+    private string _activeHotkeysLabel;
+    private int _activeEvidenceSteps;
 
     public event Action? CaptureRequested;
     public event Action<int>? DelayedCaptureRequested;
+    public event Action? CaptureEvidenceStepRequested;
+    public event Action? FinishEvidenceRequested;
+    public event Action? DiscardEvidenceRequested;
     public event Action? OpenImageRequested;
     public event Action? PasteImageRequested;
     public event Action? CopyLastMarkdownRequested;
@@ -31,6 +41,7 @@ public sealed class TrayService : IDisposable
     public TrayService(string outputDirectory, string activeHotkeysLabel, bool startWithWindowsEnabled = false)
     {
         _outputDirectory = outputDirectory;
+        _activeHotkeysLabel = activeHotkeysLabel;
         _trayIcon = CreateAppIcon();
 
         var renderer = new DarkTrayMenuRenderer();
@@ -57,18 +68,29 @@ public sealed class TrayService : IDisposable
         var delaySubMenu = new ToolStripMenuItem("Capture with delay");
         AddDelayItem(delaySubMenu, "3 seconds", 3);
         AddDelayItem(delaySubMenu, "5 seconds", 5);
-        delaySubMenu.DropDown.Renderer = renderer;
-        if (delaySubMenu.DropDown is ToolStripDropDownMenu delayDropDown)
-        {
-            delayDropDown.ShowImageMargin = false;
-            delayDropDown.ShowCheckMargin = true;
-            delayDropDown.Padding = new Padding(4);
-            delayDropDown.BackColor = MenuSurfaceColor;
-            delayDropDown.ForeColor = MenuTextColor;
-            delayDropDown.HandleCreated += (_, _) => ApplyRoundedCorners(delayDropDown.Handle);
-        }
-
+        ConfigureDarkSubMenu(delaySubMenu, renderer);
         menu.Items.Add(delaySubMenu);
+
+        _evidenceMenu = new ToolStripMenuItem("Evidence Mode");
+        _evidenceCaptureStepItem = new ToolStripMenuItem("Capture step 1");
+        _evidenceCaptureStepItem.Click += (_, _) => CaptureEvidenceStepRequested?.Invoke();
+        _evidenceFinishItem = new ToolStripMenuItem("Finish & export")
+        {
+            Enabled = false
+        };
+        _evidenceFinishItem.Click += (_, _) => FinishEvidenceRequested?.Invoke();
+        _evidenceDiscardItem = new ToolStripMenuItem("Discard session")
+        {
+            Enabled = false
+        };
+        _evidenceDiscardItem.Click += (_, _) => DiscardEvidenceRequested?.Invoke();
+        _evidenceMenu.DropDownItems.Add(_evidenceCaptureStepItem);
+        _evidenceMenu.DropDownItems.Add(_evidenceFinishItem);
+        _evidenceMenu.DropDownItems.Add(new ToolStripSeparator());
+        _evidenceMenu.DropDownItems.Add(_evidenceDiscardItem);
+        ConfigureDarkSubMenu(_evidenceMenu, renderer);
+        menu.Items.Add(_evidenceMenu);
+
         menu.Items.Add("Open image…", null, (_, _) => OpenImageRequested?.Invoke());
         menu.Items.Add("Paste from clipboard", null, (_, _) => PasteImageRequested?.Invoke());
         menu.Items.Add("Copy last environment (MD)", null, (_, _) => CopyLastMarkdownRequested?.Invoke());
@@ -111,14 +133,36 @@ public sealed class TrayService : IDisposable
             _outputDirectory = outputDirectory;
         }
 
+        _activeHotkeysLabel = activeHotkeysLabel;
         _captureMenuItem.Text = "Capture screenshot";
         _captureMenuItem.ShortcutKeyDisplayString = activeHotkeysLabel;
-        _notifyIcon.Text = FormatTrayTooltip(activeHotkeysLabel);
+        _notifyIcon.Text = FormatTrayTooltip(_activeHotkeysLabel, _activeEvidenceSteps);
     }
 
-    private static string FormatTrayTooltip(string activeHotkeysLabel)
+    public void UpdateEvidenceState(int activeSteps)
     {
-        string text = $"MuteSnip ({activeHotkeysLabel})";
+        _activeEvidenceSteps = Math.Max(0, activeSteps);
+        bool hasSteps = _activeEvidenceSteps > 0;
+        bool canAddStep = _activeEvidenceSteps < EvidenceSession.MaxSteps;
+
+        _evidenceMenu.Text = hasSteps ? $"Evidence Mode ({_activeEvidenceSteps})" : "Evidence Mode";
+        _evidenceCaptureStepItem.Text = canAddStep
+            ? $"Capture step {_activeEvidenceSteps + 1}"
+            : $"Limit reached ({EvidenceSession.MaxSteps} steps)";
+        _evidenceCaptureStepItem.Enabled = canAddStep;
+        _evidenceFinishItem.Text = hasSteps
+            ? $"Finish & export ({_activeEvidenceSteps} {(_activeEvidenceSteps == 1 ? "step" : "steps")})"
+            : "Finish & export";
+        _evidenceFinishItem.Enabled = hasSteps;
+        _evidenceDiscardItem.Enabled = hasSteps;
+        _notifyIcon.Text = FormatTrayTooltip(_activeHotkeysLabel, _activeEvidenceSteps);
+    }
+
+    internal static string FormatTrayTooltip(string activeHotkeysLabel, int activeEvidenceSteps = 0)
+    {
+        string text = activeEvidenceSteps > 0
+            ? $"MuteSnip [Evidence: {activeEvidenceSteps}] ({activeHotkeysLabel})"
+            : $"MuteSnip ({activeHotkeysLabel})";
         return text[..Math.Min(63, text.Length)];
     }
 
@@ -165,6 +209,20 @@ public sealed class TrayService : IDisposable
     private void AddDelayItem(ToolStripMenuItem parent, string text, int seconds)
     {
         parent.DropDownItems.Add(text, null, (_, _) => DelayedCaptureRequested?.Invoke(seconds));
+    }
+
+    private static void ConfigureDarkSubMenu(ToolStripMenuItem parent, DarkTrayMenuRenderer renderer)
+    {
+        parent.DropDown.Renderer = renderer;
+        if (parent.DropDown is ToolStripDropDownMenu dropDown)
+        {
+            dropDown.ShowImageMargin = false;
+            dropDown.ShowCheckMargin = true;
+            dropDown.Padding = new Padding(4);
+            dropDown.BackColor = MenuSurfaceColor;
+            dropDown.ForeColor = MenuTextColor;
+            dropDown.HandleCreated += (_, _) => ApplyRoundedCorners(dropDown.Handle);
+        }
     }
 
     private static void ApplyRoundedCorners(IntPtr hwnd)

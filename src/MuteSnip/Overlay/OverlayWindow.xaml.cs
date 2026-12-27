@@ -12,6 +12,7 @@ using System.Windows.Threading;
 using MuteSnip.Annotations;
 using MuteSnip.Capture;
 using MuteSnip.Context;
+using MuteSnip.Evidence;
 using MuteSnip.Export;
 using MuteSnip.Privacy;
 using DrawingColor = System.Drawing.Color;
@@ -29,7 +30,9 @@ public enum OverlayAction
 {
     Cancel,
     Copy,
-    Save
+    Save,
+    AddEvidenceStep,
+    FinishEvidence
 }
 
 public partial class OverlayWindow : Window
@@ -54,6 +57,9 @@ public partial class OverlayWindow : Window
     private readonly CompiledCustomPiiRules? _customPiiRules;
     private readonly bool _autoBlurOnSelect;
     private readonly bool _startPreSelected;
+    private readonly int _activeEvidenceStepCount;
+    private readonly bool _evidenceModeHighlighted;
+    private readonly string _exportFormatLabel;
     private QaContext _context;
     private bool _includeContextFooter;
     private bool _isScanningPii;
@@ -98,6 +104,7 @@ public partial class OverlayWindow : Window
 
     public OverlayAction Action { get; private set; } = OverlayAction.Cancel;
     public Bitmap? CroppedResult { get; private set; }
+    public string? EvidenceStepCaption { get; private set; }
     public bool IncludeContextFooter => _includeContextFooter;
     public bool UseSolidRedaction => _annotations.RedactionStyle == RedactionStyle.Solid;
     public string AnnotationSizeCode => _sizePercent switch
@@ -109,6 +116,11 @@ public partial class OverlayWindow : Window
     };
     public QaContext CapturedContext => _context;
 
+    private bool CanRecordCurrentEvidenceStep => _activeEvidenceStepCount < EvidenceSession.MaxSteps;
+    private int CurrentEvidenceStepNumber => Math.Min(_activeEvidenceStepCount + 1, EvidenceSession.MaxSteps);
+    private bool CanKeepAddingEvidenceSteps => _activeEvidenceStepCount + 1 < EvidenceSession.MaxSteps;
+    private bool IsTypingInTextControl => _isEditingText || (EvidenceCaptionBox is not null && EvidenceCaptionBox.IsKeyboardFocusWithin);
+
     public OverlayWindow(
         CapturedScreen capturedScreen,
         QaContext context,
@@ -118,7 +130,9 @@ public partial class OverlayWindow : Window
         CompiledCustomPiiRules? customPiiRules = null,
         bool autoBlurOnSelect = false,
         bool startPreSelected = false,
-        string exportFormatLabel = "PNG")
+        string exportFormatLabel = "PNG",
+        int activeEvidenceStepCount = 0,
+        bool evidenceModeHighlighted = false)
     {
         InitializeComponent();
         _capturedScreen = capturedScreen;
@@ -127,10 +141,13 @@ public partial class OverlayWindow : Window
         _customPiiRules = customPiiRules;
         _autoBlurOnSelect = autoBlurOnSelect;
         _startPreSelected = startPreSelected;
+        _activeEvidenceStepCount = Math.Max(0, activeEvidenceStepCount);
+        _evidenceModeHighlighted = evidenceModeHighlighted || _activeEvidenceStepCount > 0;
+        _exportFormatLabel = string.IsNullOrWhiteSpace(exportFormatLabel) ? "PNG" : exportFormatLabel;
         _annotations.RedactionStyle = useSolidRedaction ? RedactionStyle.Solid : RedactionStyle.Mosaic;
         _sizePercent = ParseAnnotationSizePercent(annotationSize);
 
-        SetHintText(SaveButton, $"Save (Ctrl+S) — Save {exportFormatLabel} to default folder");
+        ConfigureEvidenceAndSaveUi();
 
         BackgroundImage.Source = ScreenshotExporter.ToBitmapSource(_capturedScreen.Image);
         SourceInitialized += OnSourceInitialized;
@@ -138,6 +155,49 @@ public partial class OverlayWindow : Window
         Closed += OnClosed;
 
         UpdateToolbarState();
+    }
+
+    private void ConfigureEvidenceAndSaveUi()
+    {
+        int stepNum = CurrentEvidenceStepNumber;
+        bool canRecordStep = CanRecordCurrentEvidenceStep;
+        bool canAddMore = canRecordStep && CanKeepAddingEvidenceSteps;
+
+        SetHintText(SaveButton, $"Save (Ctrl+S) — Save {_exportFormatLabel} to default folder");
+        SetHintText(SaveImageMenuButton, $"Save Image (Ctrl+S) — Save {_exportFormatLabel} to default folder");
+        SaveImageMenuText.Text = $"Save {_exportFormatLabel} (Ctrl+S)";
+
+        SaveEvidenceBadgeText.Text = canRecordStep ? $"#{stepNum}" : "FULL";
+        SaveEvidenceBadgeText.Visibility = _evidenceModeHighlighted ? Visibility.Visible : Visibility.Collapsed;
+        SaveSplitGroup.BorderBrush = _evidenceModeHighlighted
+            ? new SolidColorBrush(WpfColor.FromRgb(56, 189, 248))
+            : WpfBrushes.Transparent;
+
+        EvidenceCaptionBox.IsEnabled = canRecordStep;
+        EvidenceCaptionPlaceholder.Text = canRecordStep
+            ? $"Step {stepNum} note (optional)…"
+            : $"Session full ({EvidenceSession.MaxSteps} steps) — export from tray";
+
+        AddEvidenceStepButton.IsEnabled = canAddMore;
+        AddEvidenceStepText.Text = !canRecordStep
+            ? $"Session full ({EvidenceSession.MaxSteps} steps)"
+            : canAddMore
+                ? $"Add to Evidence — Step {stepNum} (Ctrl+Enter)"
+                : $"Max {EvidenceSession.MaxSteps} steps — use Finish below";
+
+        FinishEvidenceButton.IsEnabled = canRecordStep;
+        string totalLabel = stepNum == 1 ? "1 step" : $"{stepNum} steps";
+        FinishEvidenceText.Text = canRecordStep
+            ? $"Finish Evidence ({totalLabel}) (Ctrl+Shift+Enter)"
+            : "Export existing 20 steps from tray menu";
+
+        if (_evidenceModeHighlighted)
+        {
+            HintBannerText.Text = canRecordStep
+                ? $"Evidence Mode (Step {stepNum})  •  Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
+                : $"Evidence session full ({EvidenceSession.MaxSteps} steps)  •  Export or discard from tray first";
+            HintBanner.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248));
+        }
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -248,14 +308,14 @@ public partial class OverlayWindow : Window
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (!_isEditingText && e.Key == Key.Escape && HasOpenToolbarPopup())
+        if (!IsTypingInTextControl && e.Key == Key.Escape && HasOpenToolbarPopup())
         {
             CloseAllToolbarPopups();
             e.Handled = true;
             return;
         }
 
-        if (_isAnnotating && !_isEditingText && !e.IsRepeat && (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl))
+        if (_isAnnotating && !IsTypingInTextControl && !e.IsRepeat && (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl))
         {
             SetToolbarHiddenByCtrl(true);
         }
@@ -302,7 +362,7 @@ public partial class OverlayWindow : Window
 
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (_isEditingText)
+        if (IsTypingInTextControl)
         {
             return;
         }
@@ -318,7 +378,7 @@ public partial class OverlayWindow : Window
 
         if (!_isAnnotating)
         {
-            if (e.Key == Key.Enter)
+            if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
             {
                 EnterAnnotationMode(new Rect(0, 0, ActualWidth, ActualHeight));
                 e.Handled = true;
@@ -344,10 +404,29 @@ public partial class OverlayWindow : Window
             return;
         }
 
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.Enter)
+        {
+            if (CanRecordCurrentEvidenceStep)
+            {
+                CompleteWithAction(OverlayAction.FinishEvidence);
+            }
+            e.Handled = true;
+            return;
+        }
+
         if (modifiers == ModifierKeys.Control)
         {
             switch (e.Key)
             {
+                case Key.Enter:
+                    if (CanRecordCurrentEvidenceStep)
+                    {
+                        CompleteWithAction(CanKeepAddingEvidenceSteps
+                            ? OverlayAction.AddEvidenceStep
+                            : OverlayAction.FinishEvidence);
+                    }
+                    e.Handled = true;
+                    break;
                 case Key.Z:
                     PerformUndo();
                     e.Handled = true;
@@ -446,7 +525,7 @@ public partial class OverlayWindow : Window
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (!_isAnnotating || _isEditingText || e.Delta == 0)
+        if (!_isAnnotating || IsTypingInTextControl || e.Delta == 0)
         {
             return;
         }
@@ -560,6 +639,11 @@ public partial class OverlayWindow : Window
         HideToolbarTooltip();
     }
 
+    private void ToolbarPopup_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        UpdateToolbarTooltip(e.GetPosition(EditorToolbar));
+    }
+
     private void UpdateToolbarTooltip(WpfPoint toolbarLocalPos)
     {
         FrameworkElement[] targets =
@@ -578,6 +662,7 @@ public partial class OverlayWindow : Window
             CopyButton,
             CopyDropdownButton,
             SaveButton,
+            SaveDropdownButton,
             CancelButton,
             RectToolButton,
             EllipseToolButton,
@@ -596,7 +681,10 @@ public partial class OverlayWindow : Window
             ToggleBlurButton,
             CopyImageMenuButton,
             CopyTextOcrButton,
-            CopyMarkdownButton
+            CopyMarkdownButton,
+            SaveImageMenuButton,
+            AddEvidenceStepButton,
+            FinishEvidenceButton
         ];
 
         FrameworkElement? hovered = null;
@@ -699,17 +787,26 @@ public partial class OverlayWindow : Window
 
     private void CloseAllToolbarPopups()
     {
+        bool hadCaptionFocus = EvidenceCaptionBox is not null && EvidenceCaptionBox.IsKeyboardFocusWithin;
         ShapesPopup.Visibility = Visibility.Collapsed;
         StylePopup.Visibility = Visibility.Collapsed;
         PiiPopup.Visibility = Visibility.Collapsed;
         CopyPopup.Visibility = Visibility.Collapsed;
+        SavePopup.Visibility = Visibility.Collapsed;
+
+        if (hadCaptionFocus)
+        {
+            Keyboard.ClearFocus();
+            Focus();
+        }
     }
 
     private bool HasOpenToolbarPopup() =>
         ShapesPopup.Visibility == Visibility.Visible
         || StylePopup.Visibility == Visibility.Visible
         || PiiPopup.Visibility == Visibility.Visible
-        || CopyPopup.Visibility == Visibility.Visible;
+        || CopyPopup.Visibility == Visibility.Visible
+        || SavePopup.Visibility == Visibility.Visible;
 
     private void PositionToolbarPopup(Border popup, FrameworkElement anchor)
     {
@@ -785,7 +882,8 @@ public partial class OverlayWindow : Window
             || ShapesPopup.IsMouseOver
             || StylePopup.IsMouseOver
             || PiiPopup.IsMouseOver
-            || CopyPopup.IsMouseOver)
+            || CopyPopup.IsMouseOver
+            || SavePopup.IsMouseOver)
         {
             return;
         }
@@ -2670,6 +2768,7 @@ public partial class OverlayWindow : Window
 
     private void CompleteWithAction(OverlayAction action)
     {
+        EvidenceStepCaption = EvidenceSession.NormalizeCaption(EvidenceCaptionBox?.Text);
         CloseAllToolbarPopups();
 
         if (_isEditingText)
@@ -2721,6 +2820,7 @@ public partial class OverlayWindow : Window
     private void StyleMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(StylePopup, StyleMenuButton);
     private void PiiMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(PiiPopup, PiiSplitGroup);
     private void CopyDropdownButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(CopyPopup, CopySplitGroup);
+    private void SaveDropdownButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(SavePopup, SaveSplitGroup);
     private void CopyTextOcrButton_Click(object sender, RoutedEventArgs e) => _ = CopyOcrTextToClipboardAsync();
 
     private void RectToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Rectangle);
@@ -2739,7 +2839,55 @@ public partial class OverlayWindow : Window
     private void UndoButton_Click(object sender, RoutedEventArgs e) => PerformUndo();
     private void CopyButton_Click(object sender, RoutedEventArgs e) => CompleteWithAction(OverlayAction.Copy);
     private void SaveButton_Click(object sender, RoutedEventArgs e) => CompleteWithAction(OverlayAction.Save);
+    private void AddEvidenceStepButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanRecordCurrentEvidenceStep)
+        {
+            return;
+        }
+
+        CompleteWithAction(CanKeepAddingEvidenceSteps
+            ? OverlayAction.AddEvidenceStep
+            : OverlayAction.FinishEvidence);
+    }
+    private void FinishEvidenceButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (CanRecordCurrentEvidenceStep)
+        {
+            CompleteWithAction(OverlayAction.FinishEvidence);
+        }
+    }
     private void CancelButton_Click(object sender, RoutedEventArgs e) => Cancel();
+
+    private void EvidenceCaptionBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (EvidenceCaptionPlaceholder is not null && EvidenceCaptionBox is not null)
+        {
+            EvidenceCaptionPlaceholder.Visibility = string.IsNullOrEmpty(EvidenceCaptionBox.Text)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+    }
+
+    private void EvidenceCaptionBox_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            CloseAllToolbarPopups();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Enter)
+        {
+            if (CanRecordCurrentEvidenceStep)
+            {
+                bool finish = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 || !CanKeepAddingEvidenceSteps;
+                CompleteWithAction(finish ? OverlayAction.FinishEvidence : OverlayAction.AddEvidenceStep);
+            }
+            e.Handled = true;
+        }
+    }
 
     private void ColorSwatch_Click(object sender, RoutedEventArgs e)
     {
