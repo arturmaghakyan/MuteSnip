@@ -4,7 +4,7 @@
         xmlns:local="clr-namespace:MuteSnip.Settings"
         Title="MuteSnip Settings"
         Width="640"
-        Height="500"
+        Height="520"
         MinWidth="600"
         MinHeight="460"
         ResizeMode="CanResize"
@@ -627,8 +627,9 @@
                                      Checked="NavRadio_Checked" />
                     </StackPanel>
 
-                    <TextBlock Grid.Row="1"
-                               Text="MuteSnip v1.1.1"
+                    <TextBlock x:Name="AppVersionText"
+                               Grid.Row="1"
+                               Text="MuteSnip"
                                Foreground="#8A8A8A"
                                FontSize="11"
                                Margin="22,0,12,16" />
@@ -649,6 +650,7 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
@@ -748,9 +750,19 @@
                                                   Checked="SettingChanged"
                                                   Unchecked="SettingChanged" />
 
-                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="Start with Windows" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
-                                    <ToggleButton x:Name="StartWithWindowsToggle"
+                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="Include mouse cursor" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
+                                    <ToggleButton x:Name="IncludeCursorToggle"
                                                   Grid.Row="6"
+                                                  Grid.Column="1"
+                                                  Style="{StaticResource ToggleSwitchStyle}"
+                                                  HorizontalAlignment="Left"
+                                                  Margin="0,0,0,12"
+                                                  Checked="SettingChanged"
+                                                  Unchecked="SettingChanged" />
+
+                                    <TextBlock Grid.Row="7" Grid.Column="0" Text="Start with Windows" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                    <ToggleButton x:Name="StartWithWindowsToggle"
+                                                  Grid.Row="7"
                                                   Grid.Column="1"
                                                   Style="{StaticResource ToggleSwitchStyle}"
                                                   HorizontalAlignment="Left"

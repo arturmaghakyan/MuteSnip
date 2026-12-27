@@ -401,7 +401,7 @@ public partial class App : System.Windows.Application
         try
         {
             RefreshSettingsIfChanged();
-            using var captured = _capturer.CaptureVirtualScreen(includeCursor: true);
+            using var captured = _capturer.CaptureVirtualScreen(includeCursor: _settings?.IncludeCursor ?? true);
             var context = _contextCollector.CaptureForegroundContext();
             if ((_settings?.SanitizeContextUrl ?? true) && !string.IsNullOrWhiteSpace(context.BrowserUrl))
             {

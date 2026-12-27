@@ -53,6 +53,7 @@ public sealed class AppSettings
     public bool UseSolidRedaction { get; set; } = false;
     public string AnnotationSize { get; set; } = "M";
     public bool EnablePrintScreen { get; set; } = true;
+    public bool IncludeCursor { get; set; } = true;
     public string CaptureHotkey { get; set; } = "Ctrl+Shift+S";
     public CustomPiiRulesConfig CustomPiiRules { get; set; } = new();
     public McpSettings Mcp { get; set; } = new();

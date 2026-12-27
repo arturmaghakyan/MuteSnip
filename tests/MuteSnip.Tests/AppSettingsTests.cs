@@ -1,4 +1,5 @@
 using System.IO;
+using MuteSnip.Cli;
 using MuteSnip.Configuration;
 using MuteSnip.Export;
 using MuteSnip.Privacy;
@@ -483,5 +484,75 @@ public class AppSettingsTests
 
         Assert.False(result.IsValid);
         Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    [Fact]
+    public void IncludeCursor_DefaultsToTrue_OnFreshInstanceAndLegacySettingsFile()
+    {
+        Assert.True(new AppSettings().IncludeCursor);
+
+        string tempFile = Path.Combine(Path.GetTempPath(), $"mutesnip_legacy_cursor_{Guid.NewGuid():N}.json");
+        try
+        {
+            // Legacy settings.json written before "IncludeCursor" existed.
+            const string legacyJson = """
+                {
+                  "OutputDirectory": "C:\\Projects\\demo\\shots",
+                  "FileNameMask": "MuteSnip_{yyyy-MM-dd_HH-mm-ss}",
+                  "CaptureHotkey": "Ctrl+Shift+S"
+                }
+                """;
+            File.WriteAllText(tempFile, legacyJson);
+
+            var loaded = AppSettings.Load(tempFile);
+
+            Assert.Equal("Ctrl+Shift+S", loaded.CaptureHotkey);
+            Assert.True(loaded.IncludeCursor);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void SaveAndLoad_RoundTripsIncludeCursorFalse()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), $"mutesnip_cursor_{Guid.NewGuid():N}.json");
+        try
+        {
+            var settings = CreateValidDraft();
+            settings.IncludeCursor = false;
+
+            settings.Save(tempFile);
+            var loaded = AppSettings.Load(tempFile);
+            var cloned = SettingsWindow.CloneSettings(loaded);
+
+            Assert.False(loaded.IncludeCursor);
+            Assert.False(cloned.IncludeCursor);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void CliVersion_ReportsCurrentAssemblyVersion()
+    {
+        var assemblyVersion = typeof(CliRunner).Assembly.GetName().Version;
+        Assert.NotNull(assemblyVersion);
+
+        string expected = $"{assemblyVersion!.Major}.{assemblyVersion.Minor}.{assemblyVersion.Build}";
+        string version = CliRunner.GetVersionString();
+
+        Assert.Equal(expected, version);
+        Assert.NotEqual("1.1.1", version);
     }
 }
