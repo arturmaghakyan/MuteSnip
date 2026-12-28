@@ -416,6 +416,23 @@ public class OverlayLayoutTests
         Assert.Equal(expected, OverlayWindow.ParseAnnotationSizePercent(raw));
     }
 
+    [Theory]
+    [InlineData(120, 120, 1.0)]
+    [InlineData(120, 168, 120.0 / 168.0)]
+    [InlineData(168, 96, 1.75)]
+    [InlineData(0, 168, 1.0)]
+    [InlineData(120, 0, 1.0)]
+    [InlineData(20, 168, 0.4)]
+    [InlineData(400, 96, 2.5)]
+    public void ComputeChromeDpiCompensationScale_CompensatesMixedDpiMonitorsSafely(
+        double monitorDpi,
+        double windowDpi,
+        double expected)
+    {
+        double actual = OverlayWindow.ComputeChromeDpiCompensationScale(monitorDpi, windowDpi);
+        Assert.Equal(expected, actual, precision: 4);
+    }
+
     private static PiiMatch MakePiiMatch(int x, int y, int width, int height, string category) =>
         new(category, "sample", new DrawingRectangle(x, y, width, height));
 }

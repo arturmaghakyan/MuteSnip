@@ -89,6 +89,7 @@ public partial class OverlayWindow : Window
     private bool _isToolbarFaded;
     private bool _suppressSizeSliderSync;
     private bool _isToolbarHiddenByCtrl;
+    private double _chromeDpiScale = 1.0;
     private string? _activeResizeHandle;
     private Rect _resizeStartUiRect;
     private WpfPoint _toolbarDragOffset;
@@ -228,26 +229,28 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        HintBanner.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double bannerWidth = Math.Max(HintBanner.ActualWidth, HintBanner.DesiredSize.Width);
-        double bannerHeight = Math.Max(HintBanner.ActualHeight, HintBanner.DesiredSize.Height);
-        if (bannerWidth <= 0)
-        {
-            bannerWidth = 460;
-        }
-        if (bannerHeight <= 0)
-        {
-            bannerHeight = 36;
-        }
-
         DrawingRectangle workArea;
         if (GetPhysicalCursorPos(out var cursorPt))
         {
+            ApplyChromeDpiScaleForPhysicalPoint(cursorPt.x, cursorPt.y);
             (_, workArea) = GetMonitorAreasPhysicalRect(cursorPt.x, cursorPt.y);
         }
         else
         {
+            ApplyChromeDpiScaleForPhysicalPoint(0, 0);
             (_, workArea) = GetMonitorAreasPhysicalRect(0, 0);
+        }
+
+        HintBanner.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double bannerWidth = HintBanner.DesiredSize.Width > 0 ? HintBanner.DesiredSize.Width : HintBanner.ActualWidth * _chromeDpiScale;
+        double bannerHeight = HintBanner.DesiredSize.Height > 0 ? HintBanner.DesiredSize.Height : HintBanner.ActualHeight * _chromeDpiScale;
+        if (bannerWidth <= 0)
+        {
+            bannerWidth = 460 * _chromeDpiScale;
+        }
+        if (bannerHeight <= 0)
+        {
+            bannerHeight = 36 * _chromeDpiScale;
         }
 
         var monitorUiRect = MapPhysicalScreenBoundsToUi(workArea);
@@ -617,8 +620,7 @@ public partial class OverlayWindow : Window
         }
 
         var pos = e.GetPosition(RootGrid);
-        double toolbarWidth = EditorToolbar.ActualWidth;
-        double toolbarHeight = EditorToolbar.ActualHeight;
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
 
         var monitorBounds = GetMonitorWorkAreaUiRectAtUiPoint(pos);
         const double margin = 6;
@@ -738,16 +740,18 @@ public partial class OverlayWindow : Window
 
         ToolbarTooltipPill.Visibility = Visibility.Visible;
         ToolbarTooltipPill.Measure(new System.Windows.Size(420, double.PositiveInfinity));
-        double pillWidth = ToolbarTooltipPill.DesiredSize.Width > 0 ? ToolbarTooltipPill.DesiredSize.Width : ToolbarTooltipPill.ActualWidth;
-        double pillHeight = ToolbarTooltipPill.DesiredSize.Height > 0 ? ToolbarTooltipPill.DesiredSize.Height : ToolbarTooltipPill.ActualHeight;
+        double pillWidth = ToolbarTooltipPill.DesiredSize.Width > 0 ? ToolbarTooltipPill.DesiredSize.Width : ToolbarTooltipPill.ActualWidth * _chromeDpiScale;
+        double pillHeight = ToolbarTooltipPill.DesiredSize.Height > 0 ? ToolbarTooltipPill.DesiredSize.Height : ToolbarTooltipPill.ActualHeight * _chromeDpiScale;
 
         double toolbarLeft = Canvas.GetLeft(EditorToolbar);
         double toolbarTop = Canvas.GetTop(EditorToolbar);
         if (double.IsNaN(toolbarLeft)) toolbarLeft = 0;
         if (double.IsNaN(toolbarTop)) toolbarTop = 0;
 
-        double targetCenterX = toolbarLeft + hoveredRect.Left + hoveredRect.Width * 0.5;
-        var monitor = GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(targetCenterX, toolbarTop + EditorToolbar.ActualHeight * 0.5));
+        var (_, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
+        var hoveredCenterInCanvas = hovered.TranslatePoint(new WpfPoint(hovered.ActualWidth * 0.5, 0), ToolbarCanvas);
+        double targetCenterX = hoveredCenterInCanvas.X;
+        var monitor = GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(targetCenterX, toolbarTop + toolbarHeight * 0.5));
         const double margin = 6;
 
         double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - pillWidth - margin);
@@ -756,7 +760,7 @@ public partial class OverlayWindow : Window
         double preferredTop = toolbarTop - pillHeight - 8;
         double top = preferredTop >= monitor.Top + margin
             ? preferredTop
-            : Math.Min(monitor.Bottom - pillHeight - margin, toolbarTop + EditorToolbar.ActualHeight + 8);
+            : Math.Min(monitor.Bottom - pillHeight - margin, toolbarTop + toolbarHeight + 8);
 
         Canvas.SetLeft(ToolbarTooltipPill, left);
         Canvas.SetTop(ToolbarTooltipPill, Math.Max(monitor.Top + margin, top));
@@ -810,22 +814,21 @@ public partial class OverlayWindow : Window
 
     private void PositionToolbarPopup(Border popup, FrameworkElement anchor)
     {
-        double popupWidth = popup.DesiredSize.Width > 0 ? popup.DesiredSize.Width : popup.ActualWidth;
-        double popupHeight = popup.DesiredSize.Height > 0 ? popup.DesiredSize.Height : popup.ActualHeight;
+        double popupWidth = popup.DesiredSize.Width > 0 ? popup.DesiredSize.Width : popup.ActualWidth * _chromeDpiScale;
+        double popupHeight = popup.DesiredSize.Height > 0 ? popup.DesiredSize.Height : popup.ActualHeight * _chromeDpiScale;
 
         double toolbarLeft = Canvas.GetLeft(EditorToolbar);
         double toolbarTop = Canvas.GetTop(EditorToolbar);
         if (double.IsNaN(toolbarLeft)) toolbarLeft = 0;
         if (double.IsNaN(toolbarTop)) toolbarTop = 0;
 
-        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
-        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
 
         double anchorCenterX = toolbarLeft + toolbarWidth * 0.5;
         if (anchor.IsVisible && anchor.ActualWidth > 0)
         {
-            var origin = anchor.TranslatePoint(new WpfPoint(0, 0), EditorToolbar);
-            anchorCenterX = toolbarLeft + origin.X + anchor.ActualWidth * 0.5;
+            var centerInCanvas = anchor.TranslatePoint(new WpfPoint(anchor.ActualWidth * 0.5, 0), ToolbarCanvas);
+            anchorCenterX = centerInCanvas.X;
         }
 
         var monitor = IntersectWithWindowRect(
@@ -872,6 +875,8 @@ public partial class OverlayWindow : Window
         {
             EditorToolbar.ReleaseMouseCapture();
         }
+        UpdateChromeDpiScaleForUiPoint(e.GetPosition(RootGrid));
+        ClampToolbarToMonitor();
         e.Handled = true;
     }
 
@@ -1392,9 +1397,11 @@ public partial class OverlayWindow : Window
 
     private void PositionToolbar(Rect uiRect)
     {
-        EditorToolbar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
-        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+        int centerPhysX = _capturedScreen.PhysicalBounds.Left + _selectionPhysicalRect.Left + _selectionPhysicalRect.Width / 2;
+        int centerPhysY = _capturedScreen.PhysicalBounds.Top + _selectionPhysicalRect.Top + _selectionPhysicalRect.Height / 2;
+        ApplyChromeDpiScaleForPhysicalPoint(centerPhysX, centerPhysY);
+
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
 
         var monitor = GetActiveMonitorWorkAreaUiRect(_selectionPhysicalRect);
         var bounds = IntersectWithWindowRect(monitor);
@@ -1514,9 +1521,7 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        EditorToolbar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
-        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
 
         double currentLeft = Canvas.GetLeft(EditorToolbar);
         double currentTop = Canvas.GetTop(EditorToolbar);
@@ -1534,6 +1539,88 @@ public partial class OverlayWindow : Window
 
         Canvas.SetLeft(EditorToolbar, Math.Clamp(currentLeft, monitor.Left + margin, maxLeft));
         Canvas.SetTop(EditorToolbar, Math.Clamp(currentTop, monitor.Top + margin, maxTop));
+    }
+
+    internal static double ComputeChromeDpiCompensationScale(double monitorDpi, double windowDpi)
+    {
+        if (monitorDpi <= 0 || windowDpi <= 0 || double.IsNaN(monitorDpi) || double.IsNaN(windowDpi))
+        {
+            return 1.0;
+        }
+
+        double ratio = monitorDpi / windowDpi;
+        if (Math.Abs(ratio - 1.0) < 0.01)
+        {
+            return 1.0;
+        }
+
+        return Math.Clamp(ratio, 0.4, 2.5);
+    }
+
+    private (double Width, double Height) GetRenderedChromeSize(FrameworkElement element)
+    {
+        element.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double width = element.DesiredSize.Width > 0 ? element.DesiredSize.Width : element.ActualWidth * _chromeDpiScale;
+        double height = element.DesiredSize.Height > 0 ? element.DesiredSize.Height : element.ActualHeight * _chromeDpiScale;
+        return (width, height);
+    }
+
+    private void UpdateChromeDpiScaleForUiPoint(WpfPoint uiPoint)
+    {
+        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        int physX = _capturedScreen.PhysicalBounds.Left + (int)Math.Round(uiPoint.X * scaleX);
+        int physY = _capturedScreen.PhysicalBounds.Top + (int)Math.Round(uiPoint.Y * scaleY);
+        ApplyChromeDpiScaleForPhysicalPoint(physX, physY);
+    }
+
+    private void ApplyChromeDpiScaleForPhysicalPoint(int physX, int physY)
+    {
+        double windowDpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
+        double monitorDpi = GetMonitorEffectiveDpiAtPhysicalPoint(physX, physY, windowDpi);
+        double targetScale = ComputeChromeDpiCompensationScale(monitorDpi, windowDpi);
+
+        if (Math.Abs(targetScale - _chromeDpiScale) < 0.005)
+        {
+            return;
+        }
+
+        _chromeDpiScale = targetScale;
+        Transform transform = Math.Abs(targetScale - 1.0) < 0.005
+            ? Transform.Identity
+            : new ScaleTransform(targetScale, targetScale);
+        if (transform.CanFreeze)
+        {
+            transform.Freeze();
+        }
+
+        EditorToolbar.LayoutTransform = transform;
+        ShapesPopup.LayoutTransform = transform;
+        StylePopup.LayoutTransform = transform;
+        PiiPopup.LayoutTransform = transform;
+        CopyPopup.LayoutTransform = transform;
+        SavePopup.LayoutTransform = transform;
+        ToolbarTooltipPill.LayoutTransform = transform;
+        HintBanner.LayoutTransform = transform;
+        SizeBadge.LayoutTransform = transform;
+    }
+
+    private static double GetMonitorEffectiveDpiAtPhysicalPoint(int physX, int physY, double fallbackDpi)
+    {
+        try
+        {
+            IntPtr hMonitor = MonitorFromPoint(new POINT { x = physX, y = physY }, MONITOR_DEFAULTTONEAREST);
+            if (hMonitor != IntPtr.Zero && GetDpiForMonitor(hMonitor, 0, out uint dpiX, out _) == 0 && dpiX > 0)
+            {
+                return dpiX;
+            }
+        }
+        catch
+        {
+            // Fallback to window DPI on older environments where shcore.dll is unavailable.
+        }
+
+        return fallbackDpi;
     }
 
     private Rect GetActiveMonitorWorkAreaUiRect(DrawingRectangle selectionPhysicalRect)
@@ -2918,8 +3005,13 @@ public partial class OverlayWindow : Window
         SizeBadgeText.Text = $"{physicalRect.Width} × {physicalRect.Height} px";
         SizeBadge.Visibility = Visibility.Visible;
 
-        double badgeX = Math.Clamp(uiRect.Left, 8, Math.Max(8, ActualWidth - 130));
-        double badgeY = uiRect.Top >= 32 ? uiRect.Top - 28 : uiRect.Top + 6;
+        int selCenterX = _capturedScreen.PhysicalBounds.Left + physicalRect.Left + physicalRect.Width / 2;
+        int selCenterY = _capturedScreen.PhysicalBounds.Top + physicalRect.Top + physicalRect.Height / 2;
+        ApplyChromeDpiScaleForPhysicalPoint(selCenterX, selCenterY);
+
+        var (badgeW, badgeH) = GetRenderedChromeSize(SizeBadge);
+        double badgeX = Math.Clamp(uiRect.Left, 8, Math.Max(8, ActualWidth - Math.Max(80, badgeW)));
+        double badgeY = uiRect.Top >= badgeH + 6 ? uiRect.Top - badgeH - 4 : uiRect.Top + 6;
         Canvas.SetLeft(SizeBadge, badgeX);
         Canvas.SetTop(SizeBadge, badgeY);
     }
@@ -3104,4 +3196,7 @@ public partial class OverlayWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hMonitor, int dpiType, out uint dpiX, out uint dpiY);
 }
