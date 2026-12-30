@@ -257,4 +257,22 @@ public class OcrTextExtractorTests
 
         Assert.Equal("Client John Doe", resultWithOnlyInvalidRegions);
     }
+
+    [Fact]
+    public void ExtractReadableText_NarrowOnePixelGlyphInsideBlurBox_IsRedacted()
+    {
+        var lines = new[]
+        {
+            new OcrLineBox("ID | 42", [
+                new OcrWordBox("ID", new Rectangle(10, 20, 20, 18)),
+                new OcrWordBox("|", new Rectangle(40, 20, 1, 18)),
+                new OcrWordBox("42", new Rectangle(48, 20, 24, 18))
+            ])
+        };
+
+        var blurredRegions = new[] { new Rectangle(36, 16, 40, 26) };
+        string result = OcrTextExtractor.ExtractReadableText(lines, blurredRegions);
+
+        Assert.Equal("ID [REDACTED]", result);
+    }
 }

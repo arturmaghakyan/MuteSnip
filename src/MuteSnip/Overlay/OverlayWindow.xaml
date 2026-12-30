@@ -616,7 +616,9 @@
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="4,3"
-                    Cursor="Arrow">
+                    Cursor="Arrow"
+                    MouseMove="ToolbarPopup_MouseMove"
+                    MouseLeave="EditorToolbar_MouseLeave">
                 <Border.Effect>
                     <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
                 </Border.Effect>
@@ -658,7 +660,9 @@
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="6,5"
-                    Cursor="Arrow">
+                    Cursor="Arrow"
+                    MouseMove="ToolbarPopup_MouseMove"
+                    MouseLeave="EditorToolbar_MouseLeave">
                 <Border.Effect>
                     <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
                 </Border.Effect>
@@ -728,7 +732,9 @@
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="4,3"
-                    Cursor="Arrow">
+                    Cursor="Arrow"
+                    MouseMove="ToolbarPopup_MouseMove"
+                    MouseLeave="EditorToolbar_MouseLeave">
                 <Border.Effect>
                     <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
                 </Border.Effect>
@@ -766,7 +772,9 @@
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="4,3"
-                    Cursor="Arrow">
+                    Cursor="Arrow"
+                    MouseMove="ToolbarPopup_MouseMove"
+                    MouseLeave="EditorToolbar_MouseLeave">
                 <Border.Effect>
                     <DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="4" Opacity="0.5" />
                 </Border.Effect>

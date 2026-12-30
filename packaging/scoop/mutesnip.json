@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/arturmaghakyan/MuteSnip/releases/download/v1.3.0/MuteSnip.exe",
-            "hash": "59076ca30d3bf90e3ec7f2ed89f9feac33ad2e78c7d41d44299902f699e9d59a"
+            "hash": "f64693793419e641109d4431035c3613d6f5edea85be902786cd66e5807a035b"
         }
     },
     "bin": [

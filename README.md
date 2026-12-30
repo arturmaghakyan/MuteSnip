@@ -51,7 +51,7 @@ Built for QA engineers, developers, and product teams who need fast annotated sc
 - **Custom company PII rules** — define your own `RegexPatterns` (with optional named capture groups, executed with ReDoS-safe `NonBacktracking` matching), `FieldLabels` (including table-column labels), and suppress false positives with `AllowlistPatterns` and `IgnoreLabels` in `settings.json`.
 - **Headless CLI** — `MuteSnip.exe capture ...` and `MuteSnip.exe redact ...` run offline without launching the tray UI, bypassing the tray singleton mutex for scripts, CI, and automation.
 - **Privacy-Safe MCP server** — `MuteSnip.exe mcp` exposes a local `stdio` MCP server (`capture_screen`, `redact_image`, `get_qa_context`, `list_monitors`) to AI coding agents with fail-closed PII redaction.
-- **Offline by default & zero telemetry** — v1.1 runs 100% locally with no accounts, no analytics, and no network code.
+- **Offline by default & zero telemetry** — MuteSnip runs 100% locally with no accounts, no analytics, and no network code.
 
 ## Privacy & Roadmap
 
@@ -139,7 +139,9 @@ Open `%AppData%\MuteSnip\settings.json` directly from the system tray (**Edit se
   "FileNameMask": "MuteSnip_{yyyy-MM-dd_HH-mm-ss}",
   "ExportFormat": "png",
   "JpegQuality": 90,
+  "ExportUpscale2x": false,
   "AutoBlurOnSelect": false,
+  "IncludeCursor": true,
   "IncludeContextFooter": false,
   "SanitizeContextUrl": true,
   "UseSolidRedaction": false,

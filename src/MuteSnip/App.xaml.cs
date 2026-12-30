@@ -433,7 +433,15 @@ public partial class App : System.Windows.Application
             var monitors = _capturer.ListMonitors();
             var primary = monitors.FirstOrDefault(m => m.IsPrimary);
             var workArea = primary?.PhysicalBounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
-            var stagedBitmap = PrepareOpenedBitmapStage(bitmap, workArea, out var initialSelectionPhysicalRect);
+            double primaryDpiScale = (primary is { DpiX: > 0 } ? primary.DpiX : 96u) / 96.0;
+            int minStageW = (int)Math.Ceiling(960 * primaryDpiScale);
+            int minStageH = (int)Math.Ceiling(640 * primaryDpiScale);
+            var stagedBitmap = PrepareOpenedBitmapStage(
+                bitmap,
+                workArea,
+                out var initialSelectionPhysicalRect,
+                minStageWidth: minStageW,
+                minStageHeight: minStageH);
             if (!ReferenceEquals(stagedBitmap, bitmap))
             {
                 bitmap.Dispose();
@@ -444,9 +452,11 @@ public partial class App : System.Windows.Application
 
             using var captured = new CapturedScreen(bitmap, displayBounds);
             ownershipTransferred = true;
-            var context = _contextCollector.CaptureForegroundContext() with
+            var context = _contextCollector.CaptureForegroundContext(urlTimeout: TimeSpan.Zero) with
             {
+                ProcessName = null,
                 AppDisplayName = sourceLabel,
+                AppVersion = null,
                 WindowTitle = sourceLabel,
                 BrowserUrl = null
             };
@@ -690,7 +700,14 @@ public partial class App : System.Windows.Application
         }
 
         _evidenceModeArmed = true;
-        TriggerCapture();
+        try
+        {
+            TriggerCapture();
+        }
+        finally
+        {
+            _evidenceModeArmed = false;
+        }
     }
 
     private void OnFinishEvidenceFromTrayRequested()

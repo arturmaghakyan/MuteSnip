@@ -164,9 +164,13 @@ public static class ContextFormatter
                 }
             }
 
-            string captureSize = !string.IsNullOrWhiteSpace(ctx.SelectionLabel)
-                ? ctx.SelectionLabel
-                : $"{step.Width}x{step.Height} px";
+            string captureSize = step.Width > 0 && step.Height > 0
+                ? (ctx.SelectionWidth > 0 && step.Width > ctx.SelectionWidth
+                    ? $"{step.Width}x{step.Height} px (2×)"
+                    : $"{step.Width}x{step.Height} px")
+                : (!string.IsNullOrWhiteSpace(ctx.SelectionLabel)
+                    ? ctx.SelectionLabel
+                    : $"{step.Width}x{step.Height} px");
             sb.AppendLine($"- **Time:** {timePart}  |  **Capture:** {captureSize}");
 
             if (i > 0)
@@ -219,10 +223,17 @@ public static class ContextFormatter
                 case '\\':
                 case '<':
                 case '>':
+                case '[':
+                case ']':
                 case '*':
                 case '_':
                 case '`':
                     sb.Append('\\').Append(ch);
+                    break;
+                case '\r':
+                case '\n':
+                case '\t':
+                    sb.Append(' ');
                     break;
                 default:
                     sb.Append(ch);

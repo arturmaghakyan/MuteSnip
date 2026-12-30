@@ -784,9 +784,7 @@ public partial class OverlayWindow : Window
         }
 
         ToolbarTooltipPill.Visibility = Visibility.Visible;
-        ToolbarTooltipPill.Measure(new System.Windows.Size(420, double.PositiveInfinity));
-        double pillWidth = ToolbarTooltipPill.DesiredSize.Width > 0 ? ToolbarTooltipPill.DesiredSize.Width : ToolbarTooltipPill.ActualWidth * _chromeDpiScale;
-        double pillHeight = ToolbarTooltipPill.DesiredSize.Height > 0 ? ToolbarTooltipPill.DesiredSize.Height : ToolbarTooltipPill.ActualHeight * _chromeDpiScale;
+        var (pillWidth, pillHeight) = GetRenderedChromeSize(ToolbarTooltipPill);
 
         double toolbarLeft = Canvas.GetLeft(EditorToolbar);
         double toolbarTop = Canvas.GetTop(EditorToolbar);
@@ -1442,13 +1440,10 @@ public partial class OverlayWindow : Window
 
     private void PositionToolbar(Rect uiRect)
     {
-        int centerPhysX = _capturedScreen.PhysicalBounds.Left + _selectionPhysicalRect.Left + _selectionPhysicalRect.Width / 2;
-        int centerPhysY = _capturedScreen.PhysicalBounds.Top + _selectionPhysicalRect.Top + _selectionPhysicalRect.Height / 2;
-        ApplyChromeDpiScaleForPhysicalPoint(centerPhysX, centerPhysY);
+        var (monitor, targetPhysX, targetPhysY) = GetActiveMonitorWorkAreaUiRectWithPoint(_selectionPhysicalRect);
+        ApplyChromeDpiScaleForPhysicalPoint(targetPhysX, targetPhysY);
 
         var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
-
-        var monitor = GetActiveMonitorWorkAreaUiRect(_selectionPhysicalRect);
         var bounds = IntersectWithWindowRect(monitor);
         Rect? footerRect = null;
         if (FooterPreviewBar.Visibility == Visibility.Visible)
@@ -1566,8 +1561,6 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
-
         double currentLeft = Canvas.GetLeft(EditorToolbar);
         double currentTop = Canvas.GetTop(EditorToolbar);
         if (double.IsNaN(currentLeft) || double.IsNaN(currentTop))
@@ -1576,8 +1569,12 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        var monitor = IntersectWithWindowRect(
-            GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(currentLeft + toolbarWidth * 0.5, currentTop + toolbarHeight * 0.5)));
+        var (initialWidth, initialHeight) = GetRenderedChromeSize(EditorToolbar);
+        var centerUi = new WpfPoint(currentLeft + initialWidth * 0.5, currentTop + initialHeight * 0.5);
+        UpdateChromeDpiScaleForUiPoint(centerUi);
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
+
+        var monitor = IntersectWithWindowRect(GetMonitorWorkAreaUiRectAtUiPoint(centerUi));
         const double margin = 6;
         double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - toolbarWidth - margin);
         double maxTop = Math.Max(monitor.Top + margin, monitor.Bottom - toolbarHeight - margin);
@@ -1612,8 +1609,8 @@ public partial class OverlayWindow : Window
 
     private void UpdateChromeDpiScaleForUiPoint(WpfPoint uiPoint)
     {
-        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
-        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        double scaleX = ActualWidth > 0 ? _capturedScreen.PhysicalBounds.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.PhysicalBounds.Height / ActualHeight : 1.0;
         int physX = _capturedScreen.PhysicalBounds.Left + (int)Math.Round(uiPoint.X * scaleX);
         int physY = _capturedScreen.PhysicalBounds.Top + (int)Math.Round(uiPoint.Y * scaleY);
         ApplyChromeDpiScaleForPhysicalPoint(physX, physY);
@@ -1668,25 +1665,30 @@ public partial class OverlayWindow : Window
         return fallbackDpi;
     }
 
-    private Rect GetActiveMonitorWorkAreaUiRect(DrawingRectangle selectionPhysicalRect)
+    private Rect GetActiveMonitorWorkAreaUiRect(DrawingRectangle selectionPhysicalRect) =>
+        GetActiveMonitorWorkAreaUiRectWithPoint(selectionPhysicalRect).WorkArea;
+
+    private (Rect WorkArea, int TargetPhysX, int TargetPhysY) GetActiveMonitorWorkAreaUiRectWithPoint(DrawingRectangle selectionPhysicalRect)
     {
-        int centerPhysX = _capturedScreen.PhysicalBounds.Left + selectionPhysicalRect.Left + selectionPhysicalRect.Width / 2;
-        int centerPhysY = _capturedScreen.PhysicalBounds.Top + selectionPhysicalRect.Top + selectionPhysicalRect.Height / 2;
-        var (monitorBounds, workArea) = GetMonitorAreasPhysicalRect(centerPhysX, centerPhysY);
+        int targetPhysX = _capturedScreen.PhysicalBounds.Left + selectionPhysicalRect.Left + selectionPhysicalRect.Width / 2;
+        int targetPhysY = _capturedScreen.PhysicalBounds.Top + selectionPhysicalRect.Top + selectionPhysicalRect.Height / 2;
+        var (monitorBounds, workArea) = GetMonitorAreasPhysicalRect(targetPhysX, targetPhysY);
 
         if ((selectionPhysicalRect.Width > monitorBounds.Width || selectionPhysicalRect.Height > monitorBounds.Height)
             && GetPhysicalCursorPos(out var cursorPt))
         {
+            targetPhysX = cursorPt.x;
+            targetPhysY = cursorPt.y;
             (_, workArea) = GetMonitorAreasPhysicalRect(cursorPt.x, cursorPt.y);
         }
 
-        return MapPhysicalScreenBoundsToUi(workArea);
+        return (MapPhysicalScreenBoundsToUi(workArea), targetPhysX, targetPhysY);
     }
 
     private Rect GetMonitorWorkAreaUiRectAtUiPoint(WpfPoint uiPoint)
     {
-        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
-        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        double scaleX = ActualWidth > 0 ? _capturedScreen.PhysicalBounds.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.PhysicalBounds.Height / ActualHeight : 1.0;
         int physX = _capturedScreen.PhysicalBounds.Left + (int)Math.Round(uiPoint.X * scaleX);
         int physY = _capturedScreen.PhysicalBounds.Top + (int)Math.Round(uiPoint.Y * scaleY);
         var (_, workArea) = GetMonitorAreasPhysicalRect(physX, physY);
@@ -1722,8 +1724,8 @@ public partial class OverlayWindow : Window
 
     private Rect MapPhysicalScreenBoundsToUi(DrawingRectangle physicalArea)
     {
-        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
-        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        double scaleX = ActualWidth > 0 ? _capturedScreen.PhysicalBounds.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.PhysicalBounds.Height / ActualHeight : 1.0;
 
         double left = (physicalArea.Left - _capturedScreen.PhysicalBounds.Left) / scaleX;
         double top = (physicalArea.Top - _capturedScreen.PhysicalBounds.Top) / scaleY;

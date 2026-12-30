@@ -96,10 +96,12 @@ public static class OcrTextExtractor
             return;
         }
 
+        int minW = Math.Min(2, wordBounds.Width);
+        int minH = Math.Min(2, wordBounds.Height);
         for (int i = 0; i < validRegions.Count; i++)
         {
             var inter = Rectangle.Intersect(wordBounds, validRegions[i]);
-            if (inter.Width >= 2 && inter.Height >= 2)
+            if (inter.Width >= minW && inter.Height >= minH)
             {
                 matchingIndices.Add(i);
             }

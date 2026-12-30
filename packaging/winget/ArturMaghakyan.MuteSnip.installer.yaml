@@ -9,7 +9,7 @@ Installers:
 - Architecture: x64
   InstallerType: portable
   InstallerUrl: https://github.com/arturmaghakyan/MuteSnip/releases/download/v1.3.0/MuteSnip.exe
-  InstallerSha256: 59076CA30D3BF90E3EC7F2ED89F9FEAC33AD2E78C7D41D44299902F699E9D59A
+  InstallerSha256: F64693793419E641109D4431035C3613D6F5EDEA85BE902786CD66E5807A035B
   Commands:
   - mutesnip
 Dependencies:

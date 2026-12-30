@@ -373,4 +373,22 @@ public class EvidenceSessionTests
         Assert.StartsWith("MuteSnip [Evidence: 4]", activeLong, StringComparison.Ordinal);
         Assert.True(activeLong.Length <= 63);
     }
+
+    [Fact]
+    public void FormatEvidenceMarkdown_EscapesBracketsAndNewlinesAndShows2xCaptureSize()
+    {
+        var session = new EvidenceSession();
+        using var bmp = CreateSolidBitmap(64, 36, Color.SteelBlue);
+        var ctx = CreateStepContext(
+            new DateTime(2026, 12, 30, 12, 0, 0),
+            windowTitle: "Alert ![img](https://example.org/p.png)\nSecondLine")
+            .WithSelectionSize(64, 36);
+
+        session.AddStep(bmp, ctx, caption: "Upscaled step", upscale2x: true);
+
+        string md = ContextFormatter.FormatEvidenceMarkdown(session.Steps);
+        Assert.Contains("128x72 px (2×)", md);
+        Assert.Contains(@"Alert !\[img\](https://example.org/p.png) SecondLine", md);
+        Assert.DoesNotContain("\nSecondLine", md);
+    }
 }
