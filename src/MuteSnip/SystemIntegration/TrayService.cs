@@ -141,7 +141,7 @@ public sealed class TrayService : IDisposable
 
     public void UpdateEvidenceState(int activeSteps)
     {
-        _activeEvidenceSteps = Math.Max(0, activeSteps);
+        _activeEvidenceSteps = Math.Clamp(activeSteps, 0, EvidenceSession.MaxSteps);
         bool hasSteps = _activeEvidenceSteps > 0;
         bool canAddStep = _activeEvidenceSteps < EvidenceSession.MaxSteps;
 

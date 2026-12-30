@@ -78,7 +78,7 @@ public sealed class EvidenceSession
 
         var effectiveContext = context.SelectionWidth > 0 && context.SelectionHeight > 0
             ? context
-            : context.WithSelectionSize(exportWidth, exportHeight);
+            : context.WithSelectionSize(croppedBitmap.Width, croppedBitmap.Height);
 
         StartedAt ??= effectiveContext.Timestamp;
 

@@ -202,7 +202,7 @@ public static class ContextFormatter
 
                 if (!string.Equals(ctx.ScreenLabel, prev.ScreenLabel, StringComparison.Ordinal))
                 {
-                    sb.AppendLine($"- **Screen:** {ctx.ScreenLabel}");
+                    sb.AppendLine($"- **Screen:** {EscapeMarkdownInlineText(ctx.ScreenLabel)}");
                 }
             }
 
@@ -248,12 +248,17 @@ public static class ContextFormatter
     {
         return url.Trim()
             .Replace("<", "%3C", StringComparison.Ordinal)
-            .Replace(">", "%3E", StringComparison.Ordinal);
+            .Replace(">", "%3E", StringComparison.Ordinal)
+            .Replace("[", "%5B", StringComparison.Ordinal)
+            .Replace("]", "%5D", StringComparison.Ordinal);
     }
 
     private static string SanitizeMarkdownAltText(string raw)
     {
-        return raw.Replace("\\", "\\\\", StringComparison.Ordinal)
+        return raw.Replace("\r", " ", StringComparison.Ordinal)
+                  .Replace("\n", " ", StringComparison.Ordinal)
+                  .Replace("\t", " ", StringComparison.Ordinal)
+                  .Replace("\\", "\\\\", StringComparison.Ordinal)
                   .Replace("[", "(", StringComparison.Ordinal)
                   .Replace("]", ")", StringComparison.Ordinal)
                   .Replace("<", "(", StringComparison.Ordinal)

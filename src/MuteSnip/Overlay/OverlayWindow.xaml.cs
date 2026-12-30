@@ -1080,6 +1080,16 @@ public partial class OverlayWindow : Window
 
             var endPoint = e.GetPosition(RootGrid);
             var uiRect = MakeRect(_startPoint, endPoint);
+            if (ActualWidth > 0 && ActualHeight > 0)
+            {
+                uiRect = Rect.Intersect(uiRect, new Rect(0, 0, ActualWidth, ActualHeight));
+                if (uiRect.IsEmpty)
+                {
+                    Cancel();
+                    return;
+                }
+            }
+
             var physicalRect = MapToPhysicalRect(uiRect);
 
             if (physicalRect.Width < 5 || physicalRect.Height < 5)

@@ -31,7 +31,7 @@ public partial class App : System.Windows.Application
     private bool _isCapturing;
     private bool _isDelayPending;
     private bool _isOpenImageQueueRunning;
-    private bool IsSessionBusy => _isCapturing || _isOpenImageQueueRunning;
+    private bool IsSessionBusy => _isCapturing || _isOpenImageQueueRunning || _isDelayPending;
     private QaContext? _lastContext;
     private string? _lastScreenshotFileName;
 
@@ -211,6 +211,7 @@ public partial class App : System.Windows.Application
                 $"Capturing in {delaySeconds} seconds...");
 
             await Task.Delay(Math.Max(1, delaySeconds) * 1000);
+            _isDelayPending = false;
             Dispatcher.Invoke(TriggerCapture);
         }
         finally
@@ -556,10 +557,18 @@ public partial class App : System.Windows.Application
 
         using var loaded = new System.Drawing.Bitmap(ms);
         var copy = new System.Drawing.Bitmap(loaded.Width, loaded.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using var g = System.Drawing.Graphics.FromImage(copy);
-        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-        g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
-        return copy;
+        try
+        {
+            using var g = System.Drawing.Graphics.FromImage(copy);
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
     }
 
     private void TriggerCapture()
