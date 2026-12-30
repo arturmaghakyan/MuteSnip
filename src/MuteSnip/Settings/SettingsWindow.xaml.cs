@@ -2,6 +2,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using MuteSnip.Cli;
 using MuteSnip.Configuration;
 using MuteSnip.Export;
 using MuteSnip.Privacy;
@@ -64,6 +65,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(AppSettings currentSettings, bool startWithWindows)
     {
         InitializeComponent();
+        AppVersionText.Text = $"MuteSnip v{CliRunner.GetVersionString()}";
 
         _originalSettings = CloneSettings(currentSettings ?? new AppSettings());
         LoadSettingsIntoUi(_originalSettings, startWithWindows);
@@ -191,6 +193,7 @@ public partial class SettingsWindow : Window
         int jpegQuality = Math.Clamp(settings.JpegQuality, 50, 100);
         JpegQualitySlider.Value = jpegQuality;
         JpegQualityValueText.Text = $"{jpegQuality}%";
+        ExportUpscale2xToggle.IsChecked = settings.ExportUpscale2x;
 
         _captureHotkey = string.IsNullOrWhiteSpace(settings.CaptureHotkey)
             ? "Ctrl+Shift+S"
@@ -202,6 +205,7 @@ public partial class SettingsWindow : Window
 
         CaptureHotkeyButton.Content = _captureHotkey;
         EnablePrintScreenToggle.IsChecked = settings.EnablePrintScreen;
+        IncludeCursorToggle.IsChecked = settings.IncludeCursor;
         StartWithWindowsToggle.IsChecked = startWithWindows;
 
         AutoBlurToggle.IsChecked = settings.AutoBlurOnSelect;
@@ -841,12 +845,14 @@ public partial class SettingsWindow : Window
         draft.FileNameMask = FileNameMaskTextBox.Text?.Trim() ?? string.Empty;
         draft.ExportFormat = ImageFormatComboBox.SelectedIndex == 1 ? "jpeg" : "png";
         draft.JpegQuality = Math.Clamp((int)Math.Round(JpegQualitySlider.Value), 50, 100);
+        draft.ExportUpscale2x = ExportUpscale2xToggle.IsChecked == true;
         draft.AutoBlurOnSelect = AutoBlurToggle.IsChecked == true;
         draft.UseSolidRedaction = RedactionStyleComboBox.SelectedIndex == 1;
         draft.IncludeContextFooter = IncludeContextFooterToggle.IsChecked == true;
         draft.SanitizeContextUrl = SanitizeUrlToggle.IsChecked == true;
         draft.AnnotationSize = ResolveAnnotationSize();
         draft.EnablePrintScreen = EnablePrintScreenToggle.IsChecked == true;
+        draft.IncludeCursor = IncludeCursorToggle.IsChecked == true;
         draft.CaptureHotkey = _captureHotkey;
 
         bool allowUnredacted = McpAllowUnredactedToggle.IsChecked == true;
@@ -910,7 +916,7 @@ public partial class SettingsWindow : Window
             .ToList();
     }
 
-    private static AppSettings CloneSettings(AppSettings source)
+    internal static AppSettings CloneSettings(AppSettings source)
     {
         var clone = new AppSettings
         {
@@ -918,12 +924,14 @@ public partial class SettingsWindow : Window
             FileNameMask = source.FileNameMask,
             ExportFormat = source.ExportFormat,
             JpegQuality = source.JpegQuality,
+            ExportUpscale2x = source.ExportUpscale2x,
             AutoBlurOnSelect = source.AutoBlurOnSelect,
             IncludeContextFooter = source.IncludeContextFooter,
             SanitizeContextUrl = source.SanitizeContextUrl,
             UseSolidRedaction = source.UseSolidRedaction,
             AnnotationSize = source.AnnotationSize,
             EnablePrintScreen = source.EnablePrintScreen,
+            IncludeCursor = source.IncludeCursor,
             CaptureHotkey = source.CaptureHotkey,
             Mcp = new McpSettings
             {

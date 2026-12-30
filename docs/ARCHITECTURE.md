@@ -59,7 +59,8 @@
 - `Cli/` — CLI argument parsing (`CliParser`) and `CliRunner` for headless `capture` / `redact`.
 - `Configuration/` — `AppSettings` persisted as JSON in `%AppData%\MuteSnip\settings.json` with and normalization of values (file mask, hotkey, annotation size).
 - `Context/` — QA environment context collection: OS version/build, active app name & version, window title, resolution/DPI, and browser URL via Windows UI Automation, plus the Markdown formatter for bug-report snippets.
-- `Export/` — clipboard copy, PNG export, filename mask expansion (`MuteSnip_{yyyy-MM-dd_HH-mm-ss}.png`), and `ContextFooterRenderer` for the optional QA footer bar appended below the image.
+- `Evidence/` — `EvidenceSession` for multi-step bug-report capture series (up to 20 steps with captions, numbered PNG export, and `EVIDENCE.md` report generation).
+- `Export/` — clipboard copy, PNG/JPEG export, optional 2× `HighQualityBicubic` + unsharp-mask upscale, filename mask expansion (`MuteSnip_{yyyy-MM-dd_HH-mm-ss}.png`), and `ContextFooterRenderer` for the optional QA footer bar appended below the image.
 - `Mcp/` — local `stdio` `McpStdioServer` exposing `capture_screen`, `redact_image` (with `extra_boxes` / `exclude_boxes`), `inspect_ocr_boxes`, `get_qa_context`, `list_monitors`, and `list_windows` with fail-closed redaction.
 - `Overlay/` — fullscreen WPF capture overlay: region selection, 8-point resize handles, floating draggable toolbar, keyboard shortcuts, PII highlight rendering, and live footer preview.
 - `Privacy/` — `WindowsOcrService` (local `Windows.Media.Ocr` wrapper with upscaling and dark-region contrast inversion), `OcrTextExtractor` (multi-pass deduplication & `[REDACTED]` blur masking), `PiiDetector` (personal/financial data, developer secrets, 2D form & card tables), `CustomPiiRules` (user-defined regex/field rules with allowlist & ignore labels), and `UrlSanitizer`.
@@ -90,10 +91,16 @@
 - [x] Built-in local, privacy-safe MCP server (`stdio`) exposing already-redacted captures to AI coding agents.
 - [x] Compact Windows 11-style floating toolbar, native Fluent Dark `Settings` window, dark tray menu, and `winget`/`scoop` manifests (`v1.1.1`).
 
-### v1.2 (Current)
+### v1.2 (Shipped)
 - [x] Toolbar split-buttons (`🛡 PII | ▾`, `Copy | ▾`), vector footer/save icons, and `Copy Text (OCR)` with shared OCR cache and automatic `[REDACTED]` masking of blurred regions.
 - [x] DBeaver / database-grid table column recall (`first_name`/`last_name`/`middle_name` + icon prefix normalization).
 - [x] 2-step Vision-assisted MCP redaction (`inspect_ocr_boxes` + `redact_image` `extra_boxes` / `exclude_boxes`, fail-closed).
+
+### v1.3 (Current)
+- [x] `Include mouse cursor` GUI setting and per-box `[REDACTED]` OCR text placeholders.
+- [x] Evidence / Story Mode multi-step capture series (`Ctrl+Enter` / `Ctrl+Shift+Enter`) with `EVIDENCE.md` export and clipboard Markdown.
+- [x] Mixed-DPI overlay toolbar/popup scale compensation and dark-stage framing for small opened/pasted images.
+- [x] Multi-file `Open image…` queue with `N/M` badge and graceful corrupt-file skipping, plus optional 2× export upscale for sharp small UI text.
 
 ### v2.0 (Planned)
 - [ ] Cross-platform **macOS** support with native on-device OCR and Homebrew distribution.

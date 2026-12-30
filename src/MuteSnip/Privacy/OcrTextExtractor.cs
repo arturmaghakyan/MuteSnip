@@ -20,26 +20,59 @@ public static class OcrTextExtractor
             return string.Join(Environment.NewLine, deduplicatedLines.Select(static line => line.Text));
         }
 
+        var validRegions = new List<Rectangle>(redactedRegions.Count);
+        foreach (var region in redactedRegions)
+        {
+            if (region.Width > 0 && region.Height > 0)
+            {
+                validRegions.Add(region);
+            }
+        }
+
+        if (validRegions.Count == 0)
+        {
+            return string.Join(Environment.NewLine, deduplicatedLines.Select(static line => line.Text));
+        }
+
         var outputLines = new List<string>(deduplicatedLines.Count);
+        var wordRegionIndices = new List<int>(4);
+        var activeSpanRegions = new HashSet<int>();
+
         foreach (var line in deduplicatedLines)
         {
             var rowTokens = new List<string>(line.Words.Count);
-            bool lastWasRedacted = false;
+            activeSpanRegions.Clear();
 
             foreach (var word in line.Words)
             {
-                if (OverlapsAnyRedactedRegion(word.Bounds, redactedRegions))
+                CollectOverlappingRedactedRegions(word.Bounds, validRegions, wordRegionIndices);
+                if (wordRegionIndices.Count > 0)
                 {
-                    if (!lastWasRedacted)
+                    bool sharesActiveBox = false;
+                    foreach (int regionIndex in wordRegionIndices)
+                    {
+                        if (activeSpanRegions.Contains(regionIndex))
+                        {
+                            sharesActiveBox = true;
+                            break;
+                        }
+                    }
+
+                    if (!sharesActiveBox)
                     {
                         rowTokens.Add(redactionPlaceholder);
-                        lastWasRedacted = true;
+                        activeSpanRegions.Clear();
+                    }
+
+                    foreach (int regionIndex in wordRegionIndices)
+                    {
+                        activeSpanRegions.Add(regionIndex);
                     }
                 }
                 else
                 {
                     rowTokens.Add(word.Text);
-                    lastWasRedacted = false;
+                    activeSpanRegions.Clear();
                 }
             }
 
@@ -52,28 +85,27 @@ public static class OcrTextExtractor
         return string.Join(Environment.NewLine, outputLines);
     }
 
-    private static bool OverlapsAnyRedactedRegion(Rectangle wordBounds, IReadOnlyList<Rectangle> redactedRegions)
+    private static void CollectOverlappingRedactedRegions(
+        Rectangle wordBounds,
+        IReadOnlyList<Rectangle> validRegions,
+        List<int> matchingIndices)
     {
+        matchingIndices.Clear();
         if (wordBounds.Width <= 0 || wordBounds.Height <= 0)
         {
-            return false;
+            return;
         }
 
-        foreach (var region in redactedRegions)
+        int minW = Math.Min(2, wordBounds.Width);
+        int minH = Math.Min(2, wordBounds.Height);
+        for (int i = 0; i < validRegions.Count; i++)
         {
-            if (region.Width <= 0 || region.Height <= 0)
+            var inter = Rectangle.Intersect(wordBounds, validRegions[i]);
+            if (inter.Width >= minW && inter.Height >= minH)
             {
-                continue;
-            }
-
-            var inter = Rectangle.Intersect(wordBounds, region);
-            if (inter.Width >= 2 && inter.Height >= 2)
-            {
-                return true;
+                matchingIndices.Add(i);
             }
         }
-
-        return false;
     }
 
     public static IReadOnlyList<OcrLineBox> ExtractDeduplicatedLines(IReadOnlyList<OcrLineBox>? lines)

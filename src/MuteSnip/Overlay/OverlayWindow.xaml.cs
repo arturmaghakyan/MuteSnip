@@ -12,6 +12,7 @@ using System.Windows.Threading;
 using MuteSnip.Annotations;
 using MuteSnip.Capture;
 using MuteSnip.Context;
+using MuteSnip.Evidence;
 using MuteSnip.Export;
 using MuteSnip.Privacy;
 using DrawingColor = System.Drawing.Color;
@@ -29,7 +30,9 @@ public enum OverlayAction
 {
     Cancel,
     Copy,
-    Save
+    Save,
+    AddEvidenceStep,
+    FinishEvidence
 }
 
 public partial class OverlayWindow : Window
@@ -54,6 +57,12 @@ public partial class OverlayWindow : Window
     private readonly CompiledCustomPiiRules? _customPiiRules;
     private readonly bool _autoBlurOnSelect;
     private readonly bool _startPreSelected;
+    private readonly int _activeEvidenceStepCount;
+    private readonly bool _evidenceModeHighlighted;
+    private readonly int _queueIndex;
+    private readonly int _queueTotal;
+    private readonly DrawingRectangle? _initialSelectionPhysicalRect;
+    private readonly string _exportFormatLabel;
     private QaContext _context;
     private bool _includeContextFooter;
     private bool _isScanningPii;
@@ -83,6 +92,7 @@ public partial class OverlayWindow : Window
     private bool _isToolbarFaded;
     private bool _suppressSizeSliderSync;
     private bool _isToolbarHiddenByCtrl;
+    private double _chromeDpiScale = 1.0;
     private string? _activeResizeHandle;
     private Rect _resizeStartUiRect;
     private WpfPoint _toolbarDragOffset;
@@ -98,6 +108,7 @@ public partial class OverlayWindow : Window
 
     public OverlayAction Action { get; private set; } = OverlayAction.Cancel;
     public Bitmap? CroppedResult { get; private set; }
+    public string? EvidenceStepCaption { get; private set; }
     public bool IncludeContextFooter => _includeContextFooter;
     public bool UseSolidRedaction => _annotations.RedactionStyle == RedactionStyle.Solid;
     public string AnnotationSizeCode => _sizePercent switch
@@ -109,6 +120,11 @@ public partial class OverlayWindow : Window
     };
     public QaContext CapturedContext => _context;
 
+    private bool CanRecordCurrentEvidenceStep => _activeEvidenceStepCount < EvidenceSession.MaxSteps;
+    private int CurrentEvidenceStepNumber => Math.Min(_activeEvidenceStepCount + 1, EvidenceSession.MaxSteps);
+    private bool CanKeepAddingEvidenceSteps => _activeEvidenceStepCount + 1 < EvidenceSession.MaxSteps;
+    private bool IsTypingInTextControl => _isEditingText || (EvidenceCaptionBox is not null && EvidenceCaptionBox.IsKeyboardFocusWithin);
+
     public OverlayWindow(
         CapturedScreen capturedScreen,
         QaContext context,
@@ -118,7 +134,12 @@ public partial class OverlayWindow : Window
         CompiledCustomPiiRules? customPiiRules = null,
         bool autoBlurOnSelect = false,
         bool startPreSelected = false,
-        string exportFormatLabel = "PNG")
+        string exportFormatLabel = "PNG",
+        int activeEvidenceStepCount = 0,
+        bool evidenceModeHighlighted = false,
+        int queueIndex = 0,
+        int queueTotal = 0,
+        DrawingRectangle? initialSelectionPhysicalRect = null)
     {
         InitializeComponent();
         _capturedScreen = capturedScreen;
@@ -127,10 +148,17 @@ public partial class OverlayWindow : Window
         _customPiiRules = customPiiRules;
         _autoBlurOnSelect = autoBlurOnSelect;
         _startPreSelected = startPreSelected;
+        _activeEvidenceStepCount = Math.Max(0, activeEvidenceStepCount);
+        _evidenceModeHighlighted = evidenceModeHighlighted || _activeEvidenceStepCount > 0;
+        _queueIndex = Math.Max(0, queueIndex);
+        _queueTotal = Math.Max(0, queueTotal);
+        _initialSelectionPhysicalRect = initialSelectionPhysicalRect;
+        _exportFormatLabel = string.IsNullOrWhiteSpace(exportFormatLabel) ? "PNG" : exportFormatLabel;
         _annotations.RedactionStyle = useSolidRedaction ? RedactionStyle.Solid : RedactionStyle.Mosaic;
         _sizePercent = ParseAnnotationSizePercent(annotationSize);
 
-        SetHintText(SaveButton, $"Save (Ctrl+S) — Save {exportFormatLabel} to default folder");
+        ConfigureEvidenceAndSaveUi();
+        ConfigureQueueUi();
 
         BackgroundImage.Source = ScreenshotExporter.ToBitmapSource(_capturedScreen.Image);
         SourceInitialized += OnSourceInitialized;
@@ -138,6 +166,65 @@ public partial class OverlayWindow : Window
         Closed += OnClosed;
 
         UpdateToolbarState();
+    }
+
+    private void ConfigureEvidenceAndSaveUi()
+    {
+        int stepNum = CurrentEvidenceStepNumber;
+        bool canRecordStep = CanRecordCurrentEvidenceStep;
+        bool canAddMore = canRecordStep && CanKeepAddingEvidenceSteps;
+
+        SetHintText(SaveButton, $"Save (Ctrl+S) — Save {_exportFormatLabel} to default folder");
+        SetHintText(SaveImageMenuButton, $"Save Image (Ctrl+S) — Save {_exportFormatLabel} to default folder");
+        SaveImageMenuText.Text = $"Save {_exportFormatLabel} (Ctrl+S)";
+
+        SaveEvidenceBadgeText.Text = canRecordStep ? $"#{stepNum}" : "FULL";
+        SaveEvidenceBadgeText.Visibility = _evidenceModeHighlighted ? Visibility.Visible : Visibility.Collapsed;
+        SaveSplitGroup.BorderBrush = _evidenceModeHighlighted
+            ? new SolidColorBrush(WpfColor.FromRgb(56, 189, 248))
+            : WpfBrushes.Transparent;
+
+        EvidenceCaptionBox.IsEnabled = canRecordStep;
+        EvidenceCaptionPlaceholder.Text = canRecordStep
+            ? $"Step {stepNum} note (optional)…"
+            : $"Session full ({EvidenceSession.MaxSteps} steps) — export from tray";
+
+        AddEvidenceStepButton.IsEnabled = canAddMore;
+        AddEvidenceStepText.Text = !canRecordStep
+            ? $"Session full ({EvidenceSession.MaxSteps} steps)"
+            : canAddMore
+                ? $"Add to Evidence — Step {stepNum} (Ctrl+Enter)"
+                : $"Max {EvidenceSession.MaxSteps} steps — use Finish below";
+
+        FinishEvidenceButton.IsEnabled = canRecordStep;
+        string totalLabel = stepNum == 1 ? "1 step" : $"{stepNum} steps";
+        FinishEvidenceText.Text = canRecordStep
+            ? $"Finish Evidence ({totalLabel}) (Ctrl+Shift+Enter)"
+            : "Export existing 20 steps from tray menu";
+
+        if (_evidenceModeHighlighted)
+        {
+            HintBannerText.Text = canRecordStep
+                ? $"Evidence Mode (Step {stepNum})  •  Drag to select region  •  Enter — full screen  •  Esc / Right-click — cancel"
+                : $"Evidence session full ({EvidenceSession.MaxSteps} steps)  •  Export or discard from tray first";
+            HintBanner.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248));
+        }
+    }
+
+    private void ConfigureQueueUi()
+    {
+        if (_queueTotal <= 1 || _queueIndex <= 0)
+        {
+            QueueBadge.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        QueueBadgeText.Text = $"{_queueIndex}/{_queueTotal}";
+        QueueBadge.Visibility = Visibility.Visible;
+        string sourceName = string.IsNullOrWhiteSpace(_context.AppDisplayName) ? "image" : _context.AppDisplayName;
+        SetHintText(
+            QueueBadge,
+            $"Queue {_queueIndex} of {_queueTotal} ({sourceName}) — Save/Copy/Add step opens next · Esc cancels remaining");
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -157,7 +244,25 @@ public partial class OverlayWindow : Window
 
         if (_startPreSelected && ActualWidth > 0 && ActualHeight > 0)
         {
-            EnterAnnotationMode(new Rect(0, 0, ActualWidth, ActualHeight));
+            Rect initialUiRect;
+            if (_initialSelectionPhysicalRect is { Width: > 0, Height: > 0 } initPhys
+                && _capturedScreen.Image.Width > 0
+                && _capturedScreen.Image.Height > 0)
+            {
+                double invScaleX = ActualWidth / _capturedScreen.Image.Width;
+                double invScaleY = ActualHeight / _capturedScreen.Image.Height;
+                initialUiRect = new Rect(
+                    initPhys.X * invScaleX,
+                    initPhys.Y * invScaleY,
+                    initPhys.Width * invScaleX,
+                    initPhys.Height * invScaleY);
+            }
+            else
+            {
+                initialUiRect = new Rect(0, 0, ActualWidth, ActualHeight);
+            }
+
+            EnterAnnotationMode(initialUiRect);
         }
     }
 
@@ -168,26 +273,28 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        HintBanner.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double bannerWidth = Math.Max(HintBanner.ActualWidth, HintBanner.DesiredSize.Width);
-        double bannerHeight = Math.Max(HintBanner.ActualHeight, HintBanner.DesiredSize.Height);
-        if (bannerWidth <= 0)
-        {
-            bannerWidth = 460;
-        }
-        if (bannerHeight <= 0)
-        {
-            bannerHeight = 36;
-        }
-
         DrawingRectangle workArea;
         if (GetPhysicalCursorPos(out var cursorPt))
         {
+            ApplyChromeDpiScaleForPhysicalPoint(cursorPt.x, cursorPt.y);
             (_, workArea) = GetMonitorAreasPhysicalRect(cursorPt.x, cursorPt.y);
         }
         else
         {
+            ApplyChromeDpiScaleForPhysicalPoint(0, 0);
             (_, workArea) = GetMonitorAreasPhysicalRect(0, 0);
+        }
+
+        HintBanner.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double bannerWidth = HintBanner.DesiredSize.Width > 0 ? HintBanner.DesiredSize.Width : HintBanner.ActualWidth * _chromeDpiScale;
+        double bannerHeight = HintBanner.DesiredSize.Height > 0 ? HintBanner.DesiredSize.Height : HintBanner.ActualHeight * _chromeDpiScale;
+        if (bannerWidth <= 0)
+        {
+            bannerWidth = 460 * _chromeDpiScale;
+        }
+        if (bannerHeight <= 0)
+        {
+            bannerHeight = 36 * _chromeDpiScale;
         }
 
         var monitorUiRect = MapPhysicalScreenBoundsToUi(workArea);
@@ -248,14 +355,14 @@ public partial class OverlayWindow : Window
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (!_isEditingText && e.Key == Key.Escape && HasOpenToolbarPopup())
+        if (!IsTypingInTextControl && e.Key == Key.Escape && HasOpenToolbarPopup())
         {
             CloseAllToolbarPopups();
             e.Handled = true;
             return;
         }
 
-        if (_isAnnotating && !_isEditingText && !e.IsRepeat && (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl))
+        if (_isAnnotating && !IsTypingInTextControl && !e.IsRepeat && (e.Key == Key.LeftCtrl || e.Key == Key.RightCtrl))
         {
             SetToolbarHiddenByCtrl(true);
         }
@@ -302,7 +409,7 @@ public partial class OverlayWindow : Window
 
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (_isEditingText)
+        if (IsTypingInTextControl)
         {
             return;
         }
@@ -318,7 +425,7 @@ public partial class OverlayWindow : Window
 
         if (!_isAnnotating)
         {
-            if (e.Key == Key.Enter)
+            if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
             {
                 EnterAnnotationMode(new Rect(0, 0, ActualWidth, ActualHeight));
                 e.Handled = true;
@@ -344,10 +451,29 @@ public partial class OverlayWindow : Window
             return;
         }
 
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.Enter)
+        {
+            if (CanRecordCurrentEvidenceStep)
+            {
+                CompleteWithAction(OverlayAction.FinishEvidence);
+            }
+            e.Handled = true;
+            return;
+        }
+
         if (modifiers == ModifierKeys.Control)
         {
             switch (e.Key)
             {
+                case Key.Enter:
+                    if (CanRecordCurrentEvidenceStep)
+                    {
+                        CompleteWithAction(CanKeepAddingEvidenceSteps
+                            ? OverlayAction.AddEvidenceStep
+                            : OverlayAction.FinishEvidence);
+                    }
+                    e.Handled = true;
+                    break;
                 case Key.Z:
                     PerformUndo();
                     e.Handled = true;
@@ -446,7 +572,7 @@ public partial class OverlayWindow : Window
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (!_isAnnotating || _isEditingText || e.Delta == 0)
+        if (!_isAnnotating || IsTypingInTextControl || e.Delta == 0)
         {
             return;
         }
@@ -538,8 +664,7 @@ public partial class OverlayWindow : Window
         }
 
         var pos = e.GetPosition(RootGrid);
-        double toolbarWidth = EditorToolbar.ActualWidth;
-        double toolbarHeight = EditorToolbar.ActualHeight;
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
 
         var monitorBounds = GetMonitorWorkAreaUiRectAtUiPoint(pos);
         const double margin = 6;
@@ -560,11 +685,17 @@ public partial class OverlayWindow : Window
         HideToolbarTooltip();
     }
 
+    private void ToolbarPopup_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        UpdateToolbarTooltip(e.GetPosition(EditorToolbar));
+    }
+
     private void UpdateToolbarTooltip(WpfPoint toolbarLocalPos)
     {
         FrameworkElement[] targets =
         [
             ToolbarDragHandle,
+            QueueBadge,
             ShapesMenuButton,
             StepToolButton,
             BlurToolButton,
@@ -578,6 +709,7 @@ public partial class OverlayWindow : Window
             CopyButton,
             CopyDropdownButton,
             SaveButton,
+            SaveDropdownButton,
             CancelButton,
             RectToolButton,
             EllipseToolButton,
@@ -596,7 +728,10 @@ public partial class OverlayWindow : Window
             ToggleBlurButton,
             CopyImageMenuButton,
             CopyTextOcrButton,
-            CopyMarkdownButton
+            CopyMarkdownButton,
+            SaveImageMenuButton,
+            AddEvidenceStepButton,
+            FinishEvidenceButton
         ];
 
         FrameworkElement? hovered = null;
@@ -649,17 +784,17 @@ public partial class OverlayWindow : Window
         }
 
         ToolbarTooltipPill.Visibility = Visibility.Visible;
-        ToolbarTooltipPill.Measure(new System.Windows.Size(420, double.PositiveInfinity));
-        double pillWidth = ToolbarTooltipPill.DesiredSize.Width > 0 ? ToolbarTooltipPill.DesiredSize.Width : ToolbarTooltipPill.ActualWidth;
-        double pillHeight = ToolbarTooltipPill.DesiredSize.Height > 0 ? ToolbarTooltipPill.DesiredSize.Height : ToolbarTooltipPill.ActualHeight;
+        var (pillWidth, pillHeight) = GetRenderedChromeSize(ToolbarTooltipPill);
 
         double toolbarLeft = Canvas.GetLeft(EditorToolbar);
         double toolbarTop = Canvas.GetTop(EditorToolbar);
         if (double.IsNaN(toolbarLeft)) toolbarLeft = 0;
         if (double.IsNaN(toolbarTop)) toolbarTop = 0;
 
-        double targetCenterX = toolbarLeft + hoveredRect.Left + hoveredRect.Width * 0.5;
-        var monitor = GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(targetCenterX, toolbarTop + EditorToolbar.ActualHeight * 0.5));
+        var (_, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
+        var hoveredCenterInCanvas = hovered.TranslatePoint(new WpfPoint(hovered.ActualWidth * 0.5, 0), ToolbarCanvas);
+        double targetCenterX = hoveredCenterInCanvas.X;
+        var monitor = GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(targetCenterX, toolbarTop + toolbarHeight * 0.5));
         const double margin = 6;
 
         double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - pillWidth - margin);
@@ -668,7 +803,7 @@ public partial class OverlayWindow : Window
         double preferredTop = toolbarTop - pillHeight - 8;
         double top = preferredTop >= monitor.Top + margin
             ? preferredTop
-            : Math.Min(monitor.Bottom - pillHeight - margin, toolbarTop + EditorToolbar.ActualHeight + 8);
+            : Math.Min(monitor.Bottom - pillHeight - margin, toolbarTop + toolbarHeight + 8);
 
         Canvas.SetLeft(ToolbarTooltipPill, left);
         Canvas.SetTop(ToolbarTooltipPill, Math.Max(monitor.Top + margin, top));
@@ -699,36 +834,44 @@ public partial class OverlayWindow : Window
 
     private void CloseAllToolbarPopups()
     {
+        bool hadCaptionFocus = EvidenceCaptionBox is not null && EvidenceCaptionBox.IsKeyboardFocusWithin;
         ShapesPopup.Visibility = Visibility.Collapsed;
         StylePopup.Visibility = Visibility.Collapsed;
         PiiPopup.Visibility = Visibility.Collapsed;
         CopyPopup.Visibility = Visibility.Collapsed;
+        SavePopup.Visibility = Visibility.Collapsed;
+
+        if (hadCaptionFocus)
+        {
+            Keyboard.ClearFocus();
+            Focus();
+        }
     }
 
     private bool HasOpenToolbarPopup() =>
         ShapesPopup.Visibility == Visibility.Visible
         || StylePopup.Visibility == Visibility.Visible
         || PiiPopup.Visibility == Visibility.Visible
-        || CopyPopup.Visibility == Visibility.Visible;
+        || CopyPopup.Visibility == Visibility.Visible
+        || SavePopup.Visibility == Visibility.Visible;
 
     private void PositionToolbarPopup(Border popup, FrameworkElement anchor)
     {
-        double popupWidth = popup.DesiredSize.Width > 0 ? popup.DesiredSize.Width : popup.ActualWidth;
-        double popupHeight = popup.DesiredSize.Height > 0 ? popup.DesiredSize.Height : popup.ActualHeight;
+        double popupWidth = popup.DesiredSize.Width > 0 ? popup.DesiredSize.Width : popup.ActualWidth * _chromeDpiScale;
+        double popupHeight = popup.DesiredSize.Height > 0 ? popup.DesiredSize.Height : popup.ActualHeight * _chromeDpiScale;
 
         double toolbarLeft = Canvas.GetLeft(EditorToolbar);
         double toolbarTop = Canvas.GetTop(EditorToolbar);
         if (double.IsNaN(toolbarLeft)) toolbarLeft = 0;
         if (double.IsNaN(toolbarTop)) toolbarTop = 0;
 
-        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
-        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
 
         double anchorCenterX = toolbarLeft + toolbarWidth * 0.5;
         if (anchor.IsVisible && anchor.ActualWidth > 0)
         {
-            var origin = anchor.TranslatePoint(new WpfPoint(0, 0), EditorToolbar);
-            anchorCenterX = toolbarLeft + origin.X + anchor.ActualWidth * 0.5;
+            var centerInCanvas = anchor.TranslatePoint(new WpfPoint(anchor.ActualWidth * 0.5, 0), ToolbarCanvas);
+            anchorCenterX = centerInCanvas.X;
         }
 
         var monitor = IntersectWithWindowRect(
@@ -775,6 +918,8 @@ public partial class OverlayWindow : Window
         {
             EditorToolbar.ReleaseMouseCapture();
         }
+        UpdateChromeDpiScaleForUiPoint(e.GetPosition(RootGrid));
+        ClampToolbarToMonitor();
         e.Handled = true;
     }
 
@@ -785,7 +930,8 @@ public partial class OverlayWindow : Window
             || ShapesPopup.IsMouseOver
             || StylePopup.IsMouseOver
             || PiiPopup.IsMouseOver
-            || CopyPopup.IsMouseOver)
+            || CopyPopup.IsMouseOver
+            || SavePopup.IsMouseOver)
         {
             return;
         }
@@ -934,6 +1080,16 @@ public partial class OverlayWindow : Window
 
             var endPoint = e.GetPosition(RootGrid);
             var uiRect = MakeRect(_startPoint, endPoint);
+            if (ActualWidth > 0 && ActualHeight > 0)
+            {
+                uiRect = Rect.Intersect(uiRect, new Rect(0, 0, ActualWidth, ActualHeight));
+                if (uiRect.IsEmpty)
+                {
+                    Cancel();
+                    return;
+                }
+            }
+
             var physicalRect = MapToPhysicalRect(uiRect);
 
             if (physicalRect.Width < 5 || physicalRect.Height < 5)
@@ -1294,11 +1450,10 @@ public partial class OverlayWindow : Window
 
     private void PositionToolbar(Rect uiRect)
     {
-        EditorToolbar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
-        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
+        var (monitor, targetPhysX, targetPhysY) = GetActiveMonitorWorkAreaUiRectWithPoint(_selectionPhysicalRect);
+        ApplyChromeDpiScaleForPhysicalPoint(targetPhysX, targetPhysY);
 
-        var monitor = GetActiveMonitorWorkAreaUiRect(_selectionPhysicalRect);
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
         var bounds = IntersectWithWindowRect(monitor);
         Rect? footerRect = null;
         if (FooterPreviewBar.Visibility == Visibility.Visible)
@@ -1416,10 +1571,6 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        EditorToolbar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double toolbarWidth = Math.Max(EditorToolbar.ActualWidth, EditorToolbar.DesiredSize.Width);
-        double toolbarHeight = Math.Max(EditorToolbar.ActualHeight, EditorToolbar.DesiredSize.Height);
-
         double currentLeft = Canvas.GetLeft(EditorToolbar);
         double currentTop = Canvas.GetTop(EditorToolbar);
         if (double.IsNaN(currentLeft) || double.IsNaN(currentTop))
@@ -1428,8 +1579,12 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        var monitor = IntersectWithWindowRect(
-            GetMonitorWorkAreaUiRectAtUiPoint(new WpfPoint(currentLeft + toolbarWidth * 0.5, currentTop + toolbarHeight * 0.5)));
+        var (initialWidth, initialHeight) = GetRenderedChromeSize(EditorToolbar);
+        var centerUi = new WpfPoint(currentLeft + initialWidth * 0.5, currentTop + initialHeight * 0.5);
+        UpdateChromeDpiScaleForUiPoint(centerUi);
+        var (toolbarWidth, toolbarHeight) = GetRenderedChromeSize(EditorToolbar);
+
+        var monitor = IntersectWithWindowRect(GetMonitorWorkAreaUiRectAtUiPoint(centerUi));
         const double margin = 6;
         double maxLeft = Math.Max(monitor.Left + margin, monitor.Right - toolbarWidth - margin);
         double maxTop = Math.Max(monitor.Top + margin, monitor.Bottom - toolbarHeight - margin);
@@ -1438,25 +1593,112 @@ public partial class OverlayWindow : Window
         Canvas.SetTop(EditorToolbar, Math.Clamp(currentTop, monitor.Top + margin, maxTop));
     }
 
-    private Rect GetActiveMonitorWorkAreaUiRect(DrawingRectangle selectionPhysicalRect)
+    internal static double ComputeChromeDpiCompensationScale(double monitorDpi, double windowDpi)
     {
-        int centerPhysX = _capturedScreen.PhysicalBounds.Left + selectionPhysicalRect.Left + selectionPhysicalRect.Width / 2;
-        int centerPhysY = _capturedScreen.PhysicalBounds.Top + selectionPhysicalRect.Top + selectionPhysicalRect.Height / 2;
-        var (monitorBounds, workArea) = GetMonitorAreasPhysicalRect(centerPhysX, centerPhysY);
+        if (monitorDpi <= 0 || windowDpi <= 0 || double.IsNaN(monitorDpi) || double.IsNaN(windowDpi))
+        {
+            return 1.0;
+        }
+
+        double ratio = monitorDpi / windowDpi;
+        if (Math.Abs(ratio - 1.0) < 0.01)
+        {
+            return 1.0;
+        }
+
+        return Math.Clamp(ratio, 0.4, 2.5);
+    }
+
+    private (double Width, double Height) GetRenderedChromeSize(FrameworkElement element)
+    {
+        element.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double width = element.DesiredSize.Width > 0 ? element.DesiredSize.Width : element.ActualWidth * _chromeDpiScale;
+        double height = element.DesiredSize.Height > 0 ? element.DesiredSize.Height : element.ActualHeight * _chromeDpiScale;
+        return (width, height);
+    }
+
+    private void UpdateChromeDpiScaleForUiPoint(WpfPoint uiPoint)
+    {
+        double scaleX = ActualWidth > 0 ? _capturedScreen.PhysicalBounds.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.PhysicalBounds.Height / ActualHeight : 1.0;
+        int physX = _capturedScreen.PhysicalBounds.Left + (int)Math.Round(uiPoint.X * scaleX);
+        int physY = _capturedScreen.PhysicalBounds.Top + (int)Math.Round(uiPoint.Y * scaleY);
+        ApplyChromeDpiScaleForPhysicalPoint(physX, physY);
+    }
+
+    private void ApplyChromeDpiScaleForPhysicalPoint(int physX, int physY)
+    {
+        double windowDpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
+        double monitorDpi = GetMonitorEffectiveDpiAtPhysicalPoint(physX, physY, windowDpi);
+        double targetScale = ComputeChromeDpiCompensationScale(monitorDpi, windowDpi);
+
+        if (Math.Abs(targetScale - _chromeDpiScale) < 0.005)
+        {
+            return;
+        }
+
+        _chromeDpiScale = targetScale;
+        Transform transform = Math.Abs(targetScale - 1.0) < 0.005
+            ? Transform.Identity
+            : new ScaleTransform(targetScale, targetScale);
+        if (transform.CanFreeze)
+        {
+            transform.Freeze();
+        }
+
+        EditorToolbar.LayoutTransform = transform;
+        ShapesPopup.LayoutTransform = transform;
+        StylePopup.LayoutTransform = transform;
+        PiiPopup.LayoutTransform = transform;
+        CopyPopup.LayoutTransform = transform;
+        SavePopup.LayoutTransform = transform;
+        ToolbarTooltipPill.LayoutTransform = transform;
+        HintBanner.LayoutTransform = transform;
+        SizeBadge.LayoutTransform = transform;
+    }
+
+    private static double GetMonitorEffectiveDpiAtPhysicalPoint(int physX, int physY, double fallbackDpi)
+    {
+        try
+        {
+            IntPtr hMonitor = MonitorFromPoint(new POINT { x = physX, y = physY }, MONITOR_DEFAULTTONEAREST);
+            if (hMonitor != IntPtr.Zero && GetDpiForMonitor(hMonitor, 0, out uint dpiX, out _) == 0 && dpiX > 0)
+            {
+                return dpiX;
+            }
+        }
+        catch
+        {
+            // Fallback to window DPI on older environments where shcore.dll is unavailable.
+        }
+
+        return fallbackDpi;
+    }
+
+    private Rect GetActiveMonitorWorkAreaUiRect(DrawingRectangle selectionPhysicalRect) =>
+        GetActiveMonitorWorkAreaUiRectWithPoint(selectionPhysicalRect).WorkArea;
+
+    private (Rect WorkArea, int TargetPhysX, int TargetPhysY) GetActiveMonitorWorkAreaUiRectWithPoint(DrawingRectangle selectionPhysicalRect)
+    {
+        int targetPhysX = _capturedScreen.PhysicalBounds.Left + selectionPhysicalRect.Left + selectionPhysicalRect.Width / 2;
+        int targetPhysY = _capturedScreen.PhysicalBounds.Top + selectionPhysicalRect.Top + selectionPhysicalRect.Height / 2;
+        var (monitorBounds, workArea) = GetMonitorAreasPhysicalRect(targetPhysX, targetPhysY);
 
         if ((selectionPhysicalRect.Width > monitorBounds.Width || selectionPhysicalRect.Height > monitorBounds.Height)
             && GetPhysicalCursorPos(out var cursorPt))
         {
+            targetPhysX = cursorPt.x;
+            targetPhysY = cursorPt.y;
             (_, workArea) = GetMonitorAreasPhysicalRect(cursorPt.x, cursorPt.y);
         }
 
-        return MapPhysicalScreenBoundsToUi(workArea);
+        return (MapPhysicalScreenBoundsToUi(workArea), targetPhysX, targetPhysY);
     }
 
     private Rect GetMonitorWorkAreaUiRectAtUiPoint(WpfPoint uiPoint)
     {
-        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
-        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        double scaleX = ActualWidth > 0 ? _capturedScreen.PhysicalBounds.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.PhysicalBounds.Height / ActualHeight : 1.0;
         int physX = _capturedScreen.PhysicalBounds.Left + (int)Math.Round(uiPoint.X * scaleX);
         int physY = _capturedScreen.PhysicalBounds.Top + (int)Math.Round(uiPoint.Y * scaleY);
         var (_, workArea) = GetMonitorAreasPhysicalRect(physX, physY);
@@ -1492,8 +1734,8 @@ public partial class OverlayWindow : Window
 
     private Rect MapPhysicalScreenBoundsToUi(DrawingRectangle physicalArea)
     {
-        double scaleX = ActualWidth > 0 ? _capturedScreen.Image.Width / ActualWidth : 1.0;
-        double scaleY = ActualHeight > 0 ? _capturedScreen.Image.Height / ActualHeight : 1.0;
+        double scaleX = ActualWidth > 0 ? _capturedScreen.PhysicalBounds.Width / ActualWidth : 1.0;
+        double scaleY = ActualHeight > 0 ? _capturedScreen.PhysicalBounds.Height / ActualHeight : 1.0;
 
         double left = (physicalArea.Left - _capturedScreen.PhysicalBounds.Left) / scaleX;
         double top = (physicalArea.Top - _capturedScreen.PhysicalBounds.Top) / scaleY;
@@ -2670,6 +2912,7 @@ public partial class OverlayWindow : Window
 
     private void CompleteWithAction(OverlayAction action)
     {
+        EvidenceStepCaption = EvidenceSession.NormalizeCaption(EvidenceCaptionBox?.Text);
         CloseAllToolbarPopups();
 
         if (_isEditingText)
@@ -2721,6 +2964,7 @@ public partial class OverlayWindow : Window
     private void StyleMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(StylePopup, StyleMenuButton);
     private void PiiMenuButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(PiiPopup, PiiSplitGroup);
     private void CopyDropdownButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(CopyPopup, CopySplitGroup);
+    private void SaveDropdownButton_Click(object sender, RoutedEventArgs e) => ToggleToolbarPopup(SavePopup, SaveSplitGroup);
     private void CopyTextOcrButton_Click(object sender, RoutedEventArgs e) => _ = CopyOcrTextToClipboardAsync();
 
     private void RectToolButton_Click(object sender, RoutedEventArgs e) => SelectTool(AnnotationTool.Rectangle);
@@ -2739,7 +2983,55 @@ public partial class OverlayWindow : Window
     private void UndoButton_Click(object sender, RoutedEventArgs e) => PerformUndo();
     private void CopyButton_Click(object sender, RoutedEventArgs e) => CompleteWithAction(OverlayAction.Copy);
     private void SaveButton_Click(object sender, RoutedEventArgs e) => CompleteWithAction(OverlayAction.Save);
+    private void AddEvidenceStepButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanRecordCurrentEvidenceStep)
+        {
+            return;
+        }
+
+        CompleteWithAction(CanKeepAddingEvidenceSteps
+            ? OverlayAction.AddEvidenceStep
+            : OverlayAction.FinishEvidence);
+    }
+    private void FinishEvidenceButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (CanRecordCurrentEvidenceStep)
+        {
+            CompleteWithAction(OverlayAction.FinishEvidence);
+        }
+    }
     private void CancelButton_Click(object sender, RoutedEventArgs e) => Cancel();
+
+    private void EvidenceCaptionBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (EvidenceCaptionPlaceholder is not null && EvidenceCaptionBox is not null)
+        {
+            EvidenceCaptionPlaceholder.Visibility = string.IsNullOrEmpty(EvidenceCaptionBox.Text)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+    }
+
+    private void EvidenceCaptionBox_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            CloseAllToolbarPopups();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Enter)
+        {
+            if (CanRecordCurrentEvidenceStep)
+            {
+                bool finish = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 || !CanKeepAddingEvidenceSteps;
+                CompleteWithAction(finish ? OverlayAction.FinishEvidence : OverlayAction.AddEvidenceStep);
+            }
+            e.Handled = true;
+        }
+    }
 
     private void ColorSwatch_Click(object sender, RoutedEventArgs e)
     {
@@ -2770,8 +3062,13 @@ public partial class OverlayWindow : Window
         SizeBadgeText.Text = $"{physicalRect.Width} × {physicalRect.Height} px";
         SizeBadge.Visibility = Visibility.Visible;
 
-        double badgeX = Math.Clamp(uiRect.Left, 8, Math.Max(8, ActualWidth - 130));
-        double badgeY = uiRect.Top >= 32 ? uiRect.Top - 28 : uiRect.Top + 6;
+        int selCenterX = _capturedScreen.PhysicalBounds.Left + physicalRect.Left + physicalRect.Width / 2;
+        int selCenterY = _capturedScreen.PhysicalBounds.Top + physicalRect.Top + physicalRect.Height / 2;
+        ApplyChromeDpiScaleForPhysicalPoint(selCenterX, selCenterY);
+
+        var (badgeW, badgeH) = GetRenderedChromeSize(SizeBadge);
+        double badgeX = Math.Clamp(uiRect.Left, 8, Math.Max(8, ActualWidth - Math.Max(80, badgeW)));
+        double badgeY = uiRect.Top >= badgeH + 6 ? uiRect.Top - badgeH - 4 : uiRect.Top + 6;
         Canvas.SetLeft(SizeBadge, badgeX);
         Canvas.SetTop(SizeBadge, badgeY);
     }
@@ -2956,4 +3253,7 @@ public partial class OverlayWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hMonitor, int dpiType, out uint dpiX, out uint dpiY);
 }

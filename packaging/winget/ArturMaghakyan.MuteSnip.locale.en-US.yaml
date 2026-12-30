@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: ArturMaghakyan.MuteSnip
-PackageVersion: 1.2.0
+PackageVersion: 1.3.0
 PackageLocale: en-US
 Publisher: Artur Maghakyan
 PublisherUrl: https://github.com/arturmaghakyan/MuteSnip
@@ -28,6 +28,6 @@ Tags:
 - qa
 - mcp
 - annotations
-ReleaseNotesUrl: https://github.com/arturmaghakyan/MuteSnip/releases/tag/v1.2.0
+ReleaseNotesUrl: https://github.com/arturmaghakyan/MuteSnip/releases/tag/v1.3.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

@@ -1,12 +1,12 @@
 {
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "Local-first Windows screenshot, annotation, QA environment context, and automatic PII redaction utility.",
     "homepage": "https://github.com/arturmaghakyan/MuteSnip",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/arturmaghakyan/MuteSnip/releases/download/v1.2.0/MuteSnip.exe",
-            "hash": "66f6c1df68575e361bc95352efbaf6ab691286c678ee4d04d813f05618c47ea7"
+            "url": "https://github.com/arturmaghakyan/MuteSnip/releases/download/v1.3.0/MuteSnip.exe",
+            "hash": "b214ba5e4ea94e5c6284bbf9f0f3ea85df416f12601906a6fd81adae598590f8"
         }
     },
     "bin": [

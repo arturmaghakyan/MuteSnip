@@ -4,6 +4,7 @@ using System.Windows;
 using MuteSnip.Capture;
 using MuteSnip.Configuration;
 using MuteSnip.Context;
+using MuteSnip.Evidence;
 using MuteSnip.Export;
 using MuteSnip.Overlay;
 using MuteSnip.Privacy;
@@ -25,8 +26,12 @@ public partial class App : System.Windows.Application
     private AppSettings? _settings;
     private DateTime _settingsLastWriteUtc;
     private CompiledCustomPiiRules _customPiiRules = CompiledCustomPiiRules.Empty;
+    private readonly EvidenceSession _evidenceSession = new();
+    private bool _evidenceModeArmed;
     private bool _isCapturing;
     private bool _isDelayPending;
+    private bool _isOpenImageQueueRunning;
+    private bool IsSessionBusy => _isCapturing || _isOpenImageQueueRunning || _isDelayPending;
     private QaContext? _lastContext;
     private string? _lastScreenshotFileName;
 
@@ -61,7 +66,8 @@ public partial class App : System.Windows.Application
             _settings.OutputDirectory,
             _settings.FileNameMask,
             ScreenshotExporter.ParseFormat(_settings.ExportFormat),
-            _settings.JpegQuality);
+            _settings.JpegQuality,
+            _settings.ExportUpscale2x);
 
         _hotkeyManager = new GlobalHotkeyManager();
         _hotkeyManager.RegisterConfiguredHotkeys(_settings.EnablePrintScreen, _settings.CaptureHotkey);
@@ -71,6 +77,9 @@ public partial class App : System.Windows.Application
         _trayService = new TrayService(_exporter.OutputDirectory, activeKeys, StartupManager.IsEnabled());
         _trayService.CaptureRequested += TriggerCapture;
         _trayService.DelayedCaptureRequested += OnDelayedCaptureRequested;
+        _trayService.CaptureEvidenceStepRequested += OnCaptureEvidenceStepRequested;
+        _trayService.FinishEvidenceRequested += OnFinishEvidenceFromTrayRequested;
+        _trayService.DiscardEvidenceRequested += OnDiscardEvidenceFromTrayRequested;
         _trayService.OpenImageRequested += OnOpenImageRequested;
         _trayService.PasteImageRequested += OnPasteImageRequested;
         _trayService.CopyLastMarkdownRequested += OnCopyLastMarkdownRequested;
@@ -161,6 +170,7 @@ public partial class App : System.Windows.Application
         _exporter.SetOutputDirectory(_settings.OutputDirectory);
         _exporter.SetFileNameMask(_settings.FileNameMask);
         _exporter.SetExportFormat(ScreenshotExporter.ParseFormat(_settings.ExportFormat), _settings.JpegQuality);
+        _exporter.SetUpscale2x(_settings.ExportUpscale2x);
         _hotkeyManager.RegisterConfiguredHotkeys(_settings.EnablePrintScreen, _settings.CaptureHotkey);
 
         string activeKeys = _hotkeyManager.GetActiveHotkeysLabel();
@@ -188,7 +198,7 @@ public partial class App : System.Windows.Application
 
     private async void OnDelayedCaptureRequested(int delaySeconds)
     {
-        if (_isCapturing || _isDelayPending)
+        if (IsSessionBusy || _isDelayPending)
         {
             return;
         }
@@ -201,6 +211,7 @@ public partial class App : System.Windows.Application
                 $"Capturing in {delaySeconds} seconds...");
 
             await Task.Delay(Math.Max(1, delaySeconds) * 1000);
+            _isDelayPending = false;
             Dispatcher.Invoke(TriggerCapture);
         }
         finally
@@ -245,44 +256,133 @@ public partial class App : System.Windows.Application
 
     private void OnOpenImageRequested()
     {
-        if (_isCapturing)
+        if (IsSessionBusy)
         {
             return;
         }
 
-        using var dialog = new System.Windows.Forms.OpenFileDialog
-        {
-            Title = "Open image in MuteSnip",
-            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All files (*.*)|*.*",
-            CheckFileExists = true
-        };
-
-        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
-        {
-            return;
-        }
-
+        _isOpenImageQueueRunning = true;
         try
         {
-            using var loaded = new System.Drawing.Bitmap(dialog.FileName);
-            var copy = new System.Drawing.Bitmap(loaded.Width, loaded.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = System.Drawing.Graphics.FromImage(copy))
+            using var dialog = new System.Windows.Forms.OpenFileDialog
             {
-                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-                g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+                Title = "Open image(s) in MuteSnip",
+                Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All files (*.*)|*.*",
+                CheckFileExists = true,
+                Multiselect = true
+            };
+
+            if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+            {
+                return;
             }
 
-            OpenBitmapInOverlay(copy, Path.GetFileName(dialog.FileName));
+            var selectedPaths = NormalizeOpenImagePaths(dialog.FileNames);
+            if (selectedPaths.Count == 0)
+            {
+                return;
+            }
+
+            int totalCount = selectedPaths.Count;
+            for (int i = 0; i < totalCount; i++)
+            {
+                string filePath = selectedPaths[i];
+                string fileName = Path.GetFileName(filePath);
+                System.Drawing.Bitmap copy;
+                try
+                {
+                    copy = LoadImageAsArgb32(filePath);
+                }
+                catch (Exception ex)
+                {
+                    _trayService?.ShowNotification(
+                        "Cannot open image",
+                        totalCount > 1 ? $"{fileName}: {ex.Message}" : ex.Message);
+                    continue;
+                }
+
+                var action = OpenBitmapInOverlay(copy, fileName, out bool failed, queueIndex: i + 1, queueTotal: totalCount);
+                if (failed)
+                {
+                    break;
+                }
+
+                if (!ShouldContinueImageQueue(action, i, totalCount))
+                {
+                    if (action == OverlayAction.Cancel && i + 1 < totalCount)
+                    {
+                        int remaining = totalCount - (i + 1);
+                        _trayService?.ShowNotification(
+                            "Image queue cancelled",
+                            $"Skipped {remaining} remaining {(remaining == 1 ? "image" : "images")}.");
+                    }
+                    break;
+                }
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            _trayService?.ShowNotification("Cannot open image", ex.Message);
+            _isOpenImageQueueRunning = false;
         }
+    }
+
+    private static System.Drawing.Bitmap LoadImageAsArgb32(string filePath)
+    {
+        using var loaded = new System.Drawing.Bitmap(filePath);
+        var copy = new System.Drawing.Bitmap(loaded.Width, loaded.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            using var g = System.Drawing.Graphics.FromImage(copy);
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
+    }
+
+    internal static IReadOnlyList<string> NormalizeOpenImagePaths(IEnumerable<string>? rawPaths)
+    {
+        if (rawPaths is null)
+        {
+            return [];
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        foreach (string? raw in rawPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            string trimmed = raw.Trim();
+            if (seen.Add(trimmed))
+            {
+                result.Add(trimmed);
+            }
+        }
+
+        return result;
+    }
+
+    internal static bool ShouldContinueImageQueue(OverlayAction action, int currentIndex, int totalCount)
+    {
+        if (totalCount <= 1 || currentIndex < 0 || currentIndex + 1 >= totalCount)
+        {
+            return false;
+        }
+
+        return action is OverlayAction.Copy or OverlayAction.Save or OverlayAction.AddEvidenceStep;
     }
 
     private void OnPasteImageRequested()
     {
-        if (_isCapturing)
+        if (IsSessionBusy)
         {
             return;
         }
@@ -303,7 +403,7 @@ public partial class App : System.Windows.Application
             }
 
             var bitmap = BitmapFromBitmapSource(source);
-            OpenBitmapInOverlay(bitmap, "Clipboard");
+            OpenBitmapInOverlay(bitmap, "Clipboard", out _);
         }
         catch (Exception ex)
         {
@@ -311,12 +411,19 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void OpenBitmapInOverlay(System.Drawing.Bitmap bitmap, string sourceLabel)
+    private OverlayAction OpenBitmapInOverlay(
+        System.Drawing.Bitmap bitmap,
+        string sourceLabel,
+        out bool failed,
+        int queueIndex = 0,
+        int queueTotal = 0)
     {
+        failed = false;
         if (_isCapturing || _capturer is null || _contextCollector is null || _exporter is null)
         {
             bitmap.Dispose();
-            return;
+            failed = true;
+            return OverlayAction.Cancel;
         }
 
         _isCapturing = true;
@@ -327,22 +434,47 @@ public partial class App : System.Windows.Application
             var monitors = _capturer.ListMonitors();
             var primary = monitors.FirstOrDefault(m => m.IsPrimary);
             var workArea = primary?.PhysicalBounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+            double primaryDpiScale = (primary is { DpiX: > 0 } ? primary.DpiX : 96u) / 96.0;
+            int minStageW = (int)Math.Ceiling(960 * primaryDpiScale);
+            int minStageH = (int)Math.Ceiling(640 * primaryDpiScale);
+            var stagedBitmap = PrepareOpenedBitmapStage(
+                bitmap,
+                workArea,
+                out var initialSelectionPhysicalRect,
+                minStageWidth: minStageW,
+                minStageHeight: minStageH);
+            if (!ReferenceEquals(stagedBitmap, bitmap))
+            {
+                bitmap.Dispose();
+                bitmap = stagedBitmap;
+            }
+
             var displayBounds = ComputeFitToMonitorBounds(new System.Drawing.Size(bitmap.Width, bitmap.Height), workArea);
 
             using var captured = new CapturedScreen(bitmap, displayBounds);
             ownershipTransferred = true;
-            var context = _contextCollector.CaptureForegroundContext() with
+            var context = _contextCollector.CaptureForegroundContext(urlTimeout: TimeSpan.Zero) with
             {
+                ProcessName = null,
                 AppDisplayName = sourceLabel,
+                AppVersion = null,
                 WindowTitle = sourceLabel,
                 BrowserUrl = null
             };
 
-            RunOverlaySession(captured, context, startPreSelected: true);
+            return RunOverlaySession(
+                captured,
+                context,
+                startPreSelected: true,
+                queueIndex,
+                queueTotal,
+                initialSelectionPhysicalRect);
         }
         catch (Exception ex)
         {
+            failed = true;
             _trayService?.ShowNotification("MuteSnip error", ex.Message);
+            return OverlayAction.Cancel;
         }
         finally
         {
@@ -352,6 +484,47 @@ public partial class App : System.Windows.Application
             }
 
             _isCapturing = false;
+        }
+    }
+
+    internal static System.Drawing.Bitmap PrepareOpenedBitmapStage(
+        System.Drawing.Bitmap bitmap,
+        System.Drawing.Rectangle monitorBounds,
+        out System.Drawing.Rectangle? initialSelectionPhysicalRect,
+        int minStageWidth = 960,
+        int minStageHeight = 640,
+        double maxFraction = 0.88)
+    {
+        int maxW = Math.Max(200, (int)Math.Floor(monitorBounds.Width * maxFraction));
+        int maxH = Math.Max(150, (int)Math.Floor(monitorBounds.Height * maxFraction));
+        int targetMinW = Math.Min(minStageWidth, maxW);
+        int targetMinH = Math.Min(minStageHeight, maxH);
+
+        if (bitmap.Width >= targetMinW && bitmap.Height >= targetMinH)
+        {
+            initialSelectionPhysicalRect = null;
+            return bitmap;
+        }
+
+        int stageW = Math.Max(bitmap.Width, targetMinW);
+        int stageH = Math.Max(bitmap.Height, targetMinH);
+        int padX = (stageW - bitmap.Width) / 2;
+        int padY = (stageH - bitmap.Height) / 2;
+
+        var stage = new System.Drawing.Bitmap(stageW, stageH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            using var g = System.Drawing.Graphics.FromImage(stage);
+            g.Clear(System.Drawing.Color.FromArgb(255, 24, 24, 24));
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.DrawImage(bitmap, padX, padY, bitmap.Width, bitmap.Height);
+            initialSelectionPhysicalRect = new System.Drawing.Rectangle(padX, padY, bitmap.Width, bitmap.Height);
+            return stage;
+        }
+        catch
+        {
+            stage.Dispose();
+            throw;
         }
     }
 
@@ -384,15 +557,23 @@ public partial class App : System.Windows.Application
 
         using var loaded = new System.Drawing.Bitmap(ms);
         var copy = new System.Drawing.Bitmap(loaded.Width, loaded.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using var g = System.Drawing.Graphics.FromImage(copy);
-        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-        g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
-        return copy;
+        try
+        {
+            using var g = System.Drawing.Graphics.FromImage(copy);
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
     }
 
     private void TriggerCapture()
     {
-        if (_isCapturing || _capturer is null || _contextCollector is null || _exporter is null)
+        if (IsSessionBusy || _capturer is null || _contextCollector is null || _exporter is null)
         {
             return;
         }
@@ -401,7 +582,7 @@ public partial class App : System.Windows.Application
         try
         {
             RefreshSettingsIfChanged();
-            using var captured = _capturer.CaptureVirtualScreen(includeCursor: true);
+            using var captured = _capturer.CaptureVirtualScreen(includeCursor: _settings?.IncludeCursor ?? true);
             var context = _contextCollector.CaptureForegroundContext();
             if ((_settings?.SanitizeContextUrl ?? true) && !string.IsNullOrWhiteSpace(context.BrowserUrl))
             {
@@ -420,11 +601,17 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void RunOverlaySession(CapturedScreen captured, QaContext context, bool startPreSelected)
+    private OverlayAction RunOverlaySession(
+        CapturedScreen captured,
+        QaContext context,
+        bool startPreSelected,
+        int queueIndex = 0,
+        int queueTotal = 0,
+        System.Drawing.Rectangle? initialSelectionPhysicalRect = null)
     {
         if (_exporter is null)
         {
-            return;
+            return OverlayAction.Cancel;
         }
 
         bool includeFooter = _settings?.IncludeContextFooter ?? false;
@@ -442,9 +629,16 @@ public partial class App : System.Windows.Application
             _customPiiRules,
             autoBlurOnSelect,
             startPreSelected,
-            exportFormatLabel);
+            exportFormatLabel,
+            _evidenceSession.StepCount,
+            _evidenceSession.HasSteps || _evidenceModeArmed,
+            queueIndex,
+            queueTotal,
+            initialSelectionPhysicalRect);
 
         bool? dialogResult = overlay.ShowDialog();
+        _evidenceModeArmed = false;
+
         if (_settings is not null &&
             (overlay.IncludeContextFooter != _settings.IncludeContextFooter
              || overlay.UseSolidRedaction != _settings.UseSolidRedaction
@@ -467,9 +661,13 @@ public partial class App : System.Windows.Application
             {
                 case OverlayAction.Copy:
                     _exporter.Copy(cropped);
+                    bool copyUpscaled = _exporter.Upscale2x && ScreenshotExporter.CanUpscale2x(cropped.Width, cropped.Height);
+                    int copiedW = copyUpscaled ? cropped.Width * 2 : cropped.Width;
+                    int copiedH = copyUpscaled ? cropped.Height * 2 : cropped.Height;
+                    string copyScaleTag = copyUpscaled ? " · 2×" : string.Empty;
                     _trayService?.ShowNotification(
                         "Screenshot copied",
-                        $"{cropped.Width}x{cropped.Height} px. Tray: \"Copy last environment (MD)\" for the text block.");
+                        $"{copiedW}x{copiedH} px{copyScaleTag}. Tray: \"Copy last environment (MD)\" for the text block.");
                     break;
 
                 case OverlayAction.Save:
@@ -479,7 +677,167 @@ public partial class App : System.Windows.Application
                         "Screenshot saved",
                         $"{Path.GetFileName(result.FilePath)} ({result.Width}x{result.Height} px)");
                     break;
+
+                case OverlayAction.AddEvidenceStep:
+                    AddStepToEvidenceSession(cropped, overlay.CapturedContext, overlay.EvidenceStepCaption, finishAfterAdd: false);
+                    break;
+
+                case OverlayAction.FinishEvidence:
+                    AddStepToEvidenceSession(cropped, overlay.CapturedContext, overlay.EvidenceStepCaption, finishAfterAdd: true);
+                    break;
             }
+
+            return overlay.Action;
+        }
+
+        return OverlayAction.Cancel;
+    }
+
+    private void OnCaptureEvidenceStepRequested()
+    {
+        if (IsSessionBusy || _isDelayPending)
+        {
+            return;
+        }
+
+        if (!_evidenceSession.CanAddStep)
+        {
+            _trayService?.ShowNotification(
+                "Evidence limit reached",
+                $"Maximum {EvidenceSession.MaxSteps} steps collected. Finish or discard the current session first.");
+            return;
+        }
+
+        _evidenceModeArmed = true;
+        try
+        {
+            TriggerCapture();
+        }
+        finally
+        {
+            _evidenceModeArmed = false;
+        }
+    }
+
+    private void OnFinishEvidenceFromTrayRequested()
+    {
+        if (IsSessionBusy)
+        {
+            return;
+        }
+
+        ExportActiveEvidenceSession();
+    }
+
+    private void OnDiscardEvidenceFromTrayRequested()
+    {
+        if (IsSessionBusy)
+        {
+            return;
+        }
+
+        DiscardActiveEvidenceSession();
+    }
+
+    private void AddStepToEvidenceSession(
+        System.Drawing.Bitmap cropped,
+        QaContext context,
+        string? caption,
+        bool finishAfterAdd)
+    {
+        if (_exporter is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_evidenceSession.CanAddStep)
+            {
+                _trayService?.ShowNotification(
+                    "Evidence limit reached",
+                    $"Maximum {EvidenceSession.MaxSteps} steps already collected. Exporting current session.");
+                ExportActiveEvidenceSession();
+                return;
+            }
+
+            var step = _evidenceSession.AddStep(
+                cropped,
+                context,
+                _exporter.Format,
+                _exporter.JpegQuality,
+                caption,
+                _exporter.Upscale2x);
+            _evidenceModeArmed = false;
+            _trayService?.UpdateEvidenceState(_evidenceSession.StepCount);
+
+            if (finishAfterAdd || !_evidenceSession.CanAddStep)
+            {
+                ExportActiveEvidenceSession();
+                return;
+            }
+
+            string keys = _hotkeyManager?.GetActiveHotkeysLabel() ?? "capture hotkey";
+            _trayService?.ShowNotification(
+                $"Evidence step {step.StepNumber} recorded",
+                $"Press {keys} for step {_evidenceSession.NextStepNumber}, or finish from the tray menu.");
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("Evidence step failed", ex.Message);
+        }
+    }
+
+    private void ExportActiveEvidenceSession()
+    {
+        if (_exporter is null || !_evidenceSession.HasSteps)
+        {
+            _trayService?.ShowNotification("No Evidence steps", "Record at least one step first (Ctrl+Enter in editor).");
+            return;
+        }
+
+        try
+        {
+            var exported = _evidenceSession.Export(_exporter.OutputDirectory);
+            _evidenceModeArmed = false;
+            _trayService?.UpdateEvidenceState(0);
+
+            bool copiedToClipboard = false;
+            try
+            {
+                System.Windows.Clipboard.SetText(exported.Markdown);
+                copiedToClipboard = true;
+            }
+            catch
+            {
+                // Clipboard may be temporarily locked by another process; files on disk remain intact.
+            }
+
+            string folderName = Path.GetFileName(exported.DirectoryPath);
+            string stepWord = exported.StepCount == 1 ? "step" : "steps";
+            string clipboardNote = copiedToClipboard ? "Markdown copied to clipboard." : "Saved EVIDENCE.md to folder.";
+            _trayService?.ShowNotification(
+                $"Evidence exported ({exported.StepCount} {stepWord})",
+                $"{folderName}\\EVIDENCE.md • {clipboardNote}");
+        }
+        catch (Exception ex)
+        {
+            _trayService?.ShowNotification("Evidence export failed", ex.Message);
+        }
+    }
+
+    private void DiscardActiveEvidenceSession()
+    {
+        int count = _evidenceSession.StepCount;
+        _evidenceSession.Clear();
+        _evidenceModeArmed = false;
+        _trayService?.UpdateEvidenceState(0);
+
+        if (count > 0)
+        {
+            _trayService?.ShowNotification(
+                "Evidence session discarded",
+                $"Cleared {count} {(count == 1 ? "step" : "steps")} without writing files.");
         }
     }
 

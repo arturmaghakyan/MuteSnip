@@ -47,12 +47,14 @@ public sealed class AppSettings
     public string FileNameMask { get; set; } = ScreenshotExporter.DefaultMask;
     public string ExportFormat { get; set; } = "png";
     public int JpegQuality { get; set; } = ScreenshotExporter.DefaultJpegQuality;
+    public bool ExportUpscale2x { get; set; } = false;
     public bool AutoBlurOnSelect { get; set; } = false;
     public bool IncludeContextFooter { get; set; } = false;
     public bool SanitizeContextUrl { get; set; } = true;
     public bool UseSolidRedaction { get; set; } = false;
     public string AnnotationSize { get; set; } = "M";
     public bool EnablePrintScreen { get; set; } = true;
+    public bool IncludeCursor { get; set; } = true;
     public string CaptureHotkey { get; set; } = "Ctrl+Shift+S";
     public CustomPiiRulesConfig CustomPiiRules { get; set; } = new();
     public McpSettings Mcp { get; set; } = new();
