@@ -61,6 +61,7 @@ public partial class OverlayWindow : Window
     private readonly bool _evidenceModeHighlighted;
     private readonly int _queueIndex;
     private readonly int _queueTotal;
+    private readonly DrawingRectangle? _initialSelectionPhysicalRect;
     private readonly string _exportFormatLabel;
     private QaContext _context;
     private bool _includeContextFooter;
@@ -137,7 +138,8 @@ public partial class OverlayWindow : Window
         int activeEvidenceStepCount = 0,
         bool evidenceModeHighlighted = false,
         int queueIndex = 0,
-        int queueTotal = 0)
+        int queueTotal = 0,
+        DrawingRectangle? initialSelectionPhysicalRect = null)
     {
         InitializeComponent();
         _capturedScreen = capturedScreen;
@@ -150,6 +152,7 @@ public partial class OverlayWindow : Window
         _evidenceModeHighlighted = evidenceModeHighlighted || _activeEvidenceStepCount > 0;
         _queueIndex = Math.Max(0, queueIndex);
         _queueTotal = Math.Max(0, queueTotal);
+        _initialSelectionPhysicalRect = initialSelectionPhysicalRect;
         _exportFormatLabel = string.IsNullOrWhiteSpace(exportFormatLabel) ? "PNG" : exportFormatLabel;
         _annotations.RedactionStyle = useSolidRedaction ? RedactionStyle.Solid : RedactionStyle.Mosaic;
         _sizePercent = ParseAnnotationSizePercent(annotationSize);
@@ -241,7 +244,25 @@ public partial class OverlayWindow : Window
 
         if (_startPreSelected && ActualWidth > 0 && ActualHeight > 0)
         {
-            EnterAnnotationMode(new Rect(0, 0, ActualWidth, ActualHeight));
+            Rect initialUiRect;
+            if (_initialSelectionPhysicalRect is { Width: > 0, Height: > 0 } initPhys
+                && _capturedScreen.Image.Width > 0
+                && _capturedScreen.Image.Height > 0)
+            {
+                double invScaleX = ActualWidth / _capturedScreen.Image.Width;
+                double invScaleY = ActualHeight / _capturedScreen.Image.Height;
+                initialUiRect = new Rect(
+                    initPhys.X * invScaleX,
+                    initPhys.Y * invScaleY,
+                    initPhys.Width * invScaleX,
+                    initPhys.Height * invScaleY);
+            }
+            else
+            {
+                initialUiRect = new Rect(0, 0, ActualWidth, ActualHeight);
+            }
+
+            EnterAnnotationMode(initialUiRect);
         }
     }
 

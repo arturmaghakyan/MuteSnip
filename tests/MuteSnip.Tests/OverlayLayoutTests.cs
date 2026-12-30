@@ -433,6 +433,47 @@ public class OverlayLayoutTests
         Assert.Equal(expected, actual, precision: 4);
     }
 
+    [Fact]
+    public void PrepareOpenedBitmapStage_SmallImage_PadsToMinStageAndCentersExactSelection()
+    {
+        using var small = new System.Drawing.Bitmap(400, 240, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        small.SetPixel(0, 0, System.Drawing.Color.FromArgb(255, 12, 34, 56));
+        small.SetPixel(399, 239, System.Drawing.Color.FromArgb(255, 78, 90, 123));
+
+        var monitor = new DrawingRectangle(0, 0, 1920, 1080);
+        var staged = App.PrepareOpenedBitmapStage(small, monitor, out var selectionRect);
+
+        try
+        {
+            Assert.NotSame(small, staged);
+            Assert.Equal(960, staged.Width);
+            Assert.Equal(640, staged.Height);
+            Assert.NotNull(selectionRect);
+            Assert.Equal(new DrawingRectangle(280, 200, 400, 240), selectionRect.Value);
+            Assert.Equal(System.Drawing.Color.FromArgb(255, 12, 34, 56), staged.GetPixel(280, 200));
+            Assert.Equal(System.Drawing.Color.FromArgb(255, 78, 90, 123), staged.GetPixel(679, 439));
+        }
+        finally
+        {
+            if (!ReferenceEquals(staged, small))
+            {
+                staged.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public void PrepareOpenedBitmapStage_LargeImage_ReturnsOriginalWithoutPadding()
+    {
+        using var large = new System.Drawing.Bitmap(1280, 720, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var monitor = new DrawingRectangle(0, 0, 1920, 1080);
+
+        var staged = App.PrepareOpenedBitmapStage(large, monitor, out var selectionRect);
+
+        Assert.Same(large, staged);
+        Assert.Null(selectionRect);
+    }
+
     private static PiiMatch MakePiiMatch(int x, int y, int width, int height, string category) =>
         new(category, "sample", new DrawingRectangle(x, y, width, height));
 }

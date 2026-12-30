@@ -433,6 +433,13 @@ public partial class App : System.Windows.Application
             var monitors = _capturer.ListMonitors();
             var primary = monitors.FirstOrDefault(m => m.IsPrimary);
             var workArea = primary?.PhysicalBounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+            var stagedBitmap = PrepareOpenedBitmapStage(bitmap, workArea, out var initialSelectionPhysicalRect);
+            if (!ReferenceEquals(stagedBitmap, bitmap))
+            {
+                bitmap.Dispose();
+                bitmap = stagedBitmap;
+            }
+
             var displayBounds = ComputeFitToMonitorBounds(new System.Drawing.Size(bitmap.Width, bitmap.Height), workArea);
 
             using var captured = new CapturedScreen(bitmap, displayBounds);
@@ -444,7 +451,13 @@ public partial class App : System.Windows.Application
                 BrowserUrl = null
             };
 
-            return RunOverlaySession(captured, context, startPreSelected: true, queueIndex, queueTotal);
+            return RunOverlaySession(
+                captured,
+                context,
+                startPreSelected: true,
+                queueIndex,
+                queueTotal,
+                initialSelectionPhysicalRect);
         }
         catch (Exception ex)
         {
@@ -460,6 +473,47 @@ public partial class App : System.Windows.Application
             }
 
             _isCapturing = false;
+        }
+    }
+
+    internal static System.Drawing.Bitmap PrepareOpenedBitmapStage(
+        System.Drawing.Bitmap bitmap,
+        System.Drawing.Rectangle monitorBounds,
+        out System.Drawing.Rectangle? initialSelectionPhysicalRect,
+        int minStageWidth = 960,
+        int minStageHeight = 640,
+        double maxFraction = 0.88)
+    {
+        int maxW = Math.Max(200, (int)Math.Floor(monitorBounds.Width * maxFraction));
+        int maxH = Math.Max(150, (int)Math.Floor(monitorBounds.Height * maxFraction));
+        int targetMinW = Math.Min(minStageWidth, maxW);
+        int targetMinH = Math.Min(minStageHeight, maxH);
+
+        if (bitmap.Width >= targetMinW && bitmap.Height >= targetMinH)
+        {
+            initialSelectionPhysicalRect = null;
+            return bitmap;
+        }
+
+        int stageW = Math.Max(bitmap.Width, targetMinW);
+        int stageH = Math.Max(bitmap.Height, targetMinH);
+        int padX = (stageW - bitmap.Width) / 2;
+        int padY = (stageH - bitmap.Height) / 2;
+
+        var stage = new System.Drawing.Bitmap(stageW, stageH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            using var g = System.Drawing.Graphics.FromImage(stage);
+            g.Clear(System.Drawing.Color.FromArgb(255, 24, 24, 24));
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.DrawImage(bitmap, padX, padY, bitmap.Width, bitmap.Height);
+            initialSelectionPhysicalRect = new System.Drawing.Rectangle(padX, padY, bitmap.Width, bitmap.Height);
+            return stage;
+        }
+        catch
+        {
+            stage.Dispose();
+            throw;
         }
     }
 
@@ -533,7 +587,8 @@ public partial class App : System.Windows.Application
         QaContext context,
         bool startPreSelected,
         int queueIndex = 0,
-        int queueTotal = 0)
+        int queueTotal = 0,
+        System.Drawing.Rectangle? initialSelectionPhysicalRect = null)
     {
         if (_exporter is null)
         {
@@ -559,7 +614,8 @@ public partial class App : System.Windows.Application
             _evidenceSession.StepCount,
             _evidenceSession.HasSteps || _evidenceModeArmed,
             queueIndex,
-            queueTotal);
+            queueTotal,
+            initialSelectionPhysicalRect);
 
         bool? dialogResult = overlay.ShowDialog();
         _evidenceModeArmed = false;
