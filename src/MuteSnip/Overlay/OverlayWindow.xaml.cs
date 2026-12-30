@@ -59,6 +59,8 @@ public partial class OverlayWindow : Window
     private readonly bool _startPreSelected;
     private readonly int _activeEvidenceStepCount;
     private readonly bool _evidenceModeHighlighted;
+    private readonly int _queueIndex;
+    private readonly int _queueTotal;
     private readonly string _exportFormatLabel;
     private QaContext _context;
     private bool _includeContextFooter;
@@ -133,7 +135,9 @@ public partial class OverlayWindow : Window
         bool startPreSelected = false,
         string exportFormatLabel = "PNG",
         int activeEvidenceStepCount = 0,
-        bool evidenceModeHighlighted = false)
+        bool evidenceModeHighlighted = false,
+        int queueIndex = 0,
+        int queueTotal = 0)
     {
         InitializeComponent();
         _capturedScreen = capturedScreen;
@@ -144,11 +148,14 @@ public partial class OverlayWindow : Window
         _startPreSelected = startPreSelected;
         _activeEvidenceStepCount = Math.Max(0, activeEvidenceStepCount);
         _evidenceModeHighlighted = evidenceModeHighlighted || _activeEvidenceStepCount > 0;
+        _queueIndex = Math.Max(0, queueIndex);
+        _queueTotal = Math.Max(0, queueTotal);
         _exportFormatLabel = string.IsNullOrWhiteSpace(exportFormatLabel) ? "PNG" : exportFormatLabel;
         _annotations.RedactionStyle = useSolidRedaction ? RedactionStyle.Solid : RedactionStyle.Mosaic;
         _sizePercent = ParseAnnotationSizePercent(annotationSize);
 
         ConfigureEvidenceAndSaveUi();
+        ConfigureQueueUi();
 
         BackgroundImage.Source = ScreenshotExporter.ToBitmapSource(_capturedScreen.Image);
         SourceInitialized += OnSourceInitialized;
@@ -199,6 +206,22 @@ public partial class OverlayWindow : Window
                 : $"Evidence session full ({EvidenceSession.MaxSteps} steps)  •  Export or discard from tray first";
             HintBanner.BorderBrush = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248));
         }
+    }
+
+    private void ConfigureQueueUi()
+    {
+        if (_queueTotal <= 1 || _queueIndex <= 0)
+        {
+            QueueBadge.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        QueueBadgeText.Text = $"{_queueIndex}/{_queueTotal}";
+        QueueBadge.Visibility = Visibility.Visible;
+        string sourceName = string.IsNullOrWhiteSpace(_context.AppDisplayName) ? "image" : _context.AppDisplayName;
+        SetHintText(
+            QueueBadge,
+            $"Queue {_queueIndex} of {_queueTotal} ({sourceName}) — Save/Copy/Add step opens next · Esc cancels remaining");
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -651,6 +674,7 @@ public partial class OverlayWindow : Window
         FrameworkElement[] targets =
         [
             ToolbarDragHandle,
+            QueueBadge,
             ShapesMenuButton,
             StepToolButton,
             BlurToolButton,

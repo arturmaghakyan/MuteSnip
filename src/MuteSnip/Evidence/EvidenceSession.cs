@@ -42,7 +42,8 @@ public sealed class EvidenceSession
         QaContext context,
         ExportImageFormat format = ExportImageFormat.Png,
         int jpegQuality = ScreenshotExporter.DefaultJpegQuality,
-        string? caption = null)
+        string? caption = null,
+        bool upscale2x = false)
     {
         ArgumentNullException.ThrowIfNull(croppedBitmap);
         ArgumentNullException.ThrowIfNull(context);
@@ -52,7 +53,24 @@ public sealed class EvidenceSession
             throw new InvalidOperationException($"An Evidence session supports at most {MaxSteps} steps.");
         }
 
-        byte[] encoded = ScreenshotExporter.EncodeBitmap(croppedBitmap, format, jpegQuality);
+        var exportBitmap = ScreenshotExporter.PrepareForExport(croppedBitmap, upscale2x, out bool ownsExportBitmap);
+        byte[] encoded;
+        int exportWidth;
+        int exportHeight;
+        try
+        {
+            encoded = ScreenshotExporter.EncodeBitmap(exportBitmap, format, jpegQuality);
+            exportWidth = exportBitmap.Width;
+            exportHeight = exportBitmap.Height;
+        }
+        finally
+        {
+            if (ownsExportBitmap)
+            {
+                exportBitmap.Dispose();
+            }
+        }
+
         int stepNumber = _steps.Count + 1;
         string extension = format == ExportImageFormat.Jpeg ? ".jpg" : ".png";
         string fileName = $"step-{stepNumber:D2}{extension}";
@@ -68,8 +86,8 @@ public sealed class EvidenceSession
             stepNumber,
             fileName,
             encoded,
-            croppedBitmap.Width,
-            croppedBitmap.Height,
+            exportWidth,
+            exportHeight,
             effectiveContext,
             normalizedCaption);
 

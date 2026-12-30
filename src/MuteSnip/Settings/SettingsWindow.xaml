@@ -658,6 +658,7 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
 
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="Save folder" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
@@ -728,8 +729,20 @@
                                                    VerticalAlignment="Center" />
                                     </StackPanel>
 
-                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="Capture shortcut" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
-                                    <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,12">
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="2× upscale on export" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
+                                    <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,12" VerticalAlignment="Center">
+                                        <ToggleButton x:Name="ExportUpscale2xToggle"
+                                                      Style="{StaticResource ToggleSwitchStyle}"
+                                                      HorizontalAlignment="Left"
+                                                      Checked="SettingChanged"
+                                                      Unchecked="SettingChanged" />
+                                        <TextBlock Text="Sharper small UI text (auto-skipped above 2560×1440)"
+                                                   Style="{StaticResource SubtitleTextStyle}"
+                                                   Margin="10,0,0,0" />
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="Capture shortcut" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
+                                    <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,12">
                                         <Button x:Name="CaptureHotkeyButton"
                                                 Content="Ctrl+Shift+S"
                                                 Style="{StaticResource SecondaryButtonStyle}"
@@ -740,18 +753,8 @@
                                                    Margin="10,0,0,0" />
                                     </StackPanel>
 
-                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="Use Print Screen key" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
+                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="Use Print Screen key" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
                                     <ToggleButton x:Name="EnablePrintScreenToggle"
-                                                  Grid.Row="5"
-                                                  Grid.Column="1"
-                                                  Style="{StaticResource ToggleSwitchStyle}"
-                                                  HorizontalAlignment="Left"
-                                                  Margin="0,0,0,12"
-                                                  Checked="SettingChanged"
-                                                  Unchecked="SettingChanged" />
-
-                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="Include mouse cursor" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
-                                    <ToggleButton x:Name="IncludeCursorToggle"
                                                   Grid.Row="6"
                                                   Grid.Column="1"
                                                   Style="{StaticResource ToggleSwitchStyle}"
@@ -760,9 +763,19 @@
                                                   Checked="SettingChanged"
                                                   Unchecked="SettingChanged" />
 
-                                    <TextBlock Grid.Row="7" Grid.Column="0" Text="Start with Windows" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
-                                    <ToggleButton x:Name="StartWithWindowsToggle"
+                                    <TextBlock Grid.Row="7" Grid.Column="0" Text="Include mouse cursor" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,12" />
+                                    <ToggleButton x:Name="IncludeCursorToggle"
                                                   Grid.Row="7"
+                                                  Grid.Column="1"
+                                                  Style="{StaticResource ToggleSwitchStyle}"
+                                                  HorizontalAlignment="Left"
+                                                  Margin="0,0,0,12"
+                                                  Checked="SettingChanged"
+                                                  Unchecked="SettingChanged" />
+
+                                    <TextBlock Grid.Row="8" Grid.Column="0" Text="Start with Windows" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,0" />
+                                    <ToggleButton x:Name="StartWithWindowsToggle"
+                                                  Grid.Row="8"
                                                   Grid.Column="1"
                                                   Style="{StaticResource ToggleSwitchStyle}"
                                                   HorizontalAlignment="Left"

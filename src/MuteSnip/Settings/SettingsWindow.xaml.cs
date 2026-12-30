@@ -193,6 +193,7 @@ public partial class SettingsWindow : Window
         int jpegQuality = Math.Clamp(settings.JpegQuality, 50, 100);
         JpegQualitySlider.Value = jpegQuality;
         JpegQualityValueText.Text = $"{jpegQuality}%";
+        ExportUpscale2xToggle.IsChecked = settings.ExportUpscale2x;
 
         _captureHotkey = string.IsNullOrWhiteSpace(settings.CaptureHotkey)
             ? "Ctrl+Shift+S"
@@ -844,6 +845,7 @@ public partial class SettingsWindow : Window
         draft.FileNameMask = FileNameMaskTextBox.Text?.Trim() ?? string.Empty;
         draft.ExportFormat = ImageFormatComboBox.SelectedIndex == 1 ? "jpeg" : "png";
         draft.JpegQuality = Math.Clamp((int)Math.Round(JpegQualitySlider.Value), 50, 100);
+        draft.ExportUpscale2x = ExportUpscale2xToggle.IsChecked == true;
         draft.AutoBlurOnSelect = AutoBlurToggle.IsChecked == true;
         draft.UseSolidRedaction = RedactionStyleComboBox.SelectedIndex == 1;
         draft.IncludeContextFooter = IncludeContextFooterToggle.IsChecked == true;
@@ -922,6 +924,7 @@ public partial class SettingsWindow : Window
             FileNameMask = source.FileNameMask,
             ExportFormat = source.ExportFormat,
             JpegQuality = source.JpegQuality,
+            ExportUpscale2x = source.ExportUpscale2x,
             AutoBlurOnSelect = source.AutoBlurOnSelect,
             IncludeContextFooter = source.IncludeContextFooter,
             SanitizeContextUrl = source.SanitizeContextUrl,

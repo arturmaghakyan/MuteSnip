@@ -1,6 +1,8 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media.Imaging;
@@ -19,17 +21,21 @@ public sealed class ScreenshotExporter
 {
     public const string DefaultMask = "MuteSnip_{yyyy-MM-dd_HH-mm-ss}";
     public const int DefaultJpegQuality = 90;
+    public const int MaxUpscaleSourceWidth = 2560;
+    public const int MaxUpscaleSourceHeight = 1440;
 
     public string OutputDirectory { get; private set; }
     public string FileNameMask { get; private set; }
     public ExportImageFormat Format { get; private set; }
     public int JpegQuality { get; private set; }
+    public bool Upscale2x { get; private set; }
 
     public ScreenshotExporter(
         string? outputDirectory = null,
         string? fileNameMask = null,
         ExportImageFormat format = ExportImageFormat.Png,
-        int jpegQuality = DefaultJpegQuality)
+        int jpegQuality = DefaultJpegQuality,
+        bool upscale2x = false)
     {
         OutputDirectory = string.IsNullOrWhiteSpace(outputDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "MuteSnip")
@@ -38,6 +44,136 @@ public sealed class ScreenshotExporter
         FileNameMask = string.IsNullOrWhiteSpace(fileNameMask) ? DefaultMask : fileNameMask;
         Format = format;
         JpegQuality = Math.Clamp(jpegQuality, 50, 100);
+        Upscale2x = upscale2x;
+    }
+
+    public void SetUpscale2x(bool enabled)
+    {
+        Upscale2x = enabled;
+    }
+
+    public static bool CanUpscale2x(int width, int height) =>
+        width > 0 && height > 0 && width <= MaxUpscaleSourceWidth && height <= MaxUpscaleSourceHeight;
+
+    public static Bitmap PrepareForExport(Bitmap source, bool upscale2x, out bool ownsBitmap)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        if (!upscale2x || !CanUpscale2x(source.Width, source.Height))
+        {
+            ownsBitmap = false;
+            return source;
+        }
+
+        ownsBitmap = true;
+        return Upscale2xSharpen(source);
+    }
+
+    public static Bitmap Upscale2xSharpen(Bitmap source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        int targetW = checked(source.Width * 2);
+        int targetH = checked(source.Height * 2);
+
+        var upscaled = new Bitmap(targetW, targetH, PixelFormat.Format32bppArgb);
+        try
+        {
+            using (var g = Graphics.FromImage(upscaled))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+
+                using var attrs = new ImageAttributes();
+                attrs.SetWrapMode(WrapMode.TileFlipXY);
+                g.DrawImage(
+                    source,
+                    new Rectangle(0, 0, targetW, targetH),
+                    0,
+                    0,
+                    source.Width,
+                    source.Height,
+                    GraphicsUnit.Pixel,
+                    attrs);
+            }
+
+            if (targetW >= 3 && targetH >= 3)
+            {
+                ApplyMildSharpenInPlace(upscaled);
+            }
+
+            return upscaled;
+        }
+        catch
+        {
+            upscaled.Dispose();
+            throw;
+        }
+    }
+
+    private static void ApplyMildSharpenInPlace(Bitmap bitmap)
+    {
+        int width = bitmap.Width;
+        int height = bitmap.Height;
+        var rect = new Rectangle(0, 0, width, height);
+        BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = data.Stride;
+            int rowBytes = width * 4;
+            int totalBytes = rowBytes * height;
+            byte[] src = new byte[totalBytes];
+            byte[] dst = new byte[totalBytes];
+
+            // Copy row-by-row using signed stride so both top-down and bottom-up buffers are handled safely.
+            for (int y = 0; y < height; y++)
+            {
+                IntPtr rowPtr = IntPtr.Add(data.Scan0, y * stride);
+                Marshal.Copy(rowPtr, src, y * rowBytes, rowBytes);
+            }
+
+            Buffer.BlockCopy(src, 0, dst, 0, totalBytes);
+
+            for (int y = 1; y < height - 1; y++)
+            {
+                int rowOffset = y * rowBytes;
+                int upOffset = (y - 1) * rowBytes;
+                int downOffset = (y + 1) * rowBytes;
+
+                for (int x = 1; x < width - 1; x++)
+                {
+                    int idx = rowOffset + (x << 2);
+                    int leftIdx = idx - 4;
+                    int rightIdx = idx + 4;
+                    int upIdx = upOffset + (x << 2);
+                    int downIdx = downOffset + (x << 2);
+
+                    for (int c = 0; c < 3; c++)
+                    {
+                        int center = src[idx + c];
+                        int neighbors = src[leftIdx + c] + src[rightIdx + c] + src[upIdx + c] + src[downIdx + c];
+                        // Subtle unsharp mask (amount = 0.5): orig + 0.5 * (orig - avg4)
+                        int sharpened = center + (((center << 2) - neighbors) / 8);
+                        dst[idx + c] = (byte)Math.Clamp(sharpened, 0, 255);
+                    }
+
+                    dst[idx + 3] = src[idx + 3];
+                }
+            }
+
+            for (int y = 0; y < height; y++)
+            {
+                IntPtr rowPtr = IntPtr.Add(data.Scan0, y * stride);
+                Marshal.Copy(dst, y * rowBytes, rowPtr, rowBytes);
+            }
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
     }
 
     public void SetOutputDirectory(string outputDirectory)
@@ -156,26 +292,65 @@ public sealed class ScreenshotExporter
 
     public ExportResult Save(Bitmap croppedBitmap, DateTime? timestamp = null)
     {
-        Directory.CreateDirectory(OutputDirectory);
+        var exportBitmap = PrepareForExport(croppedBitmap, Upscale2x, out bool ownsExportBitmap);
+        try
+        {
+            Directory.CreateDirectory(OutputDirectory);
 
-        string baseName = FormatFileName(timestamp ?? DateTime.Now, FileNameMask, Format);
-        string fullPath = EnsureUniquePath(Path.Combine(OutputDirectory, baseName));
+            string baseName = FormatFileName(timestamp ?? DateTime.Now, FileNameMask, Format);
+            string fullPath = EnsureUniquePath(Path.Combine(OutputDirectory, baseName));
 
-        SaveBitmap(croppedBitmap, fullPath, Format, JpegQuality);
+            SaveBitmap(exportBitmap, fullPath, Format, JpegQuality);
 
-        return new ExportResult(fullPath, croppedBitmap.Width, croppedBitmap.Height);
+            return new ExportResult(fullPath, exportBitmap.Width, exportBitmap.Height);
+        }
+        finally
+        {
+            if (ownsExportBitmap)
+            {
+                exportBitmap.Dispose();
+            }
+        }
     }
 
     public ExportResult SaveAndCopy(Bitmap croppedBitmap, DateTime? timestamp = null)
     {
-        var result = Save(croppedBitmap, timestamp);
-        CopyToClipboard(croppedBitmap);
-        return result;
+        var exportBitmap = PrepareForExport(croppedBitmap, Upscale2x, out bool ownsExportBitmap);
+        try
+        {
+            Directory.CreateDirectory(OutputDirectory);
+
+            string baseName = FormatFileName(timestamp ?? DateTime.Now, FileNameMask, Format);
+            string fullPath = EnsureUniquePath(Path.Combine(OutputDirectory, baseName));
+
+            SaveBitmap(exportBitmap, fullPath, Format, JpegQuality);
+            CopyToClipboard(exportBitmap);
+
+            return new ExportResult(fullPath, exportBitmap.Width, exportBitmap.Height);
+        }
+        finally
+        {
+            if (ownsExportBitmap)
+            {
+                exportBitmap.Dispose();
+            }
+        }
     }
 
     public void Copy(Bitmap croppedBitmap)
     {
-        CopyToClipboard(croppedBitmap);
+        var exportBitmap = PrepareForExport(croppedBitmap, Upscale2x, out bool ownsExportBitmap);
+        try
+        {
+            CopyToClipboard(exportBitmap);
+        }
+        finally
+        {
+            if (ownsExportBitmap)
+            {
+                exportBitmap.Dispose();
+            }
+        }
     }
 
     public static BitmapSource ToBitmapSource(Bitmap bitmap)
