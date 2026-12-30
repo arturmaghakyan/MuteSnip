@@ -46,7 +46,8 @@ Built for QA engineers, developers, and product teams who need fast annotated sc
 - **QA environment context** — automatically reads OS version/build, active app name & version, window title, screen resolution/DPI, and active browser URL (via Windows UI Automation), with automatic redaction of sensitive URL query parameters, OAuth fragments, JWTs, and credentials:
   - **Live footer bar (`F`)** appended cleanly below the screenshot.
   - **Markdown snippet (`M`)** copied straight to the clipboard for Jira, GitHub, Linear, or TestRail.
-- **Configurable local workflow** — copy to clipboard (`Ctrl+C` / `Enter`), save to PNG or JPEG (`Ctrl+S`) using `MuteSnip_{yyyy-MM-dd_HH-mm-ss}`, configure save folder, filename mask, hotkeys, MCP policy, and Custom PII rules in the native Windows 11 Dark **Settings** window (`Cancel` / `Apply` / `OK`) accessible from the dark tray menu, and toggle **Start with Windows** directly from Settings or tray.
+- **Evidence / Story Mode & multi-file image queue** — capture multi-step bug-report series (up to 20 steps with captions via `Save ▾` / `Ctrl+Enter` / `Ctrl+Shift+Enter`) exporting a timestamped folder with `step-XX.png` images + `EVIDENCE.md`, or select multiple existing images via tray `Open image…` to redact/annotate them sequentially with an `N/M` queue badge.
+- **Configurable local workflow** — copy to clipboard (`Ctrl+C` / `Enter`), copy recognized OCR text (`E` / `Ctrl+Shift+C`, automatically masking active blur boxes as `[REDACTED]`), save to PNG or JPEG (`Ctrl+S`) with optional **2× upscale on export** for sharper small UI text, toggle **Include mouse cursor**, configure save folder, filename mask, hotkeys, MCP policy, and Custom PII rules in the native Windows 11 Dark **Settings** window (`Cancel` / `Apply` / `OK`) accessible from the dark tray menu, and toggle **Start with Windows** directly from Settings or tray.
 - **Custom company PII rules** — define your own `RegexPatterns` (with optional named capture groups, executed with ReDoS-safe `NonBacktracking` matching), `FieldLabels` (including table-column labels), and suppress false positives with `AllowlistPatterns` and `IgnoreLabels` in `settings.json`.
 - **Headless CLI** — `MuteSnip.exe capture ...` and `MuteSnip.exe redact ...` run offline without launching the tray UI, bypassing the tray singleton mutex for scripts, CI, and automation.
 - **Privacy-Safe MCP server** — `MuteSnip.exe mcp` exposes a local `stdio` MCP server (`capture_screen`, `redact_image`, `get_qa_context`, `list_monitors`) to AI coding agents with fail-closed PII redaction.
@@ -56,9 +57,10 @@ Built for QA engineers, developers, and product teams who need fast annotated sc
 
 MuteSnip is designed to work safely in both strict corporate NDA environments and personal/indie workflows:
 
-- **v1.1 (Current):** 100% offline, zero third-party NuGet dependencies, zero network calls. Adds **Custom company PII rules**, **Headless CLI** (`MuteSnip.exe capture ...` / `redact ...`), and a built-in local **Privacy-Safe MCP** server (`stdio`) so AI coding agents can capture already-redacted screenshots without leaking secrets into context. Safe for strict NDA and air-gapped environments.
+- **v1.3 (Current):** 100% offline, zero third-party NuGet dependencies, zero network calls. Adds **Evidence / Story Mode** (multi-step capture + `EVIDENCE.md`), multi-file **`Open image…` queue**, optional **2× export upscale**, **`Include mouse cursor`** GUI toggle, per-box `[REDACTED]` OCR placeholders, and mixed-DPI toolbar/popup scaling.
+- **v1.2:** Toolbar split-buttons, **Copy Text (OCR)** with automatic blur masking, DBeaver column recall, and 2-step Vision-assisted MCP redaction (`inspect_ocr_boxes` + `redact_image` `extra_boxes` / `exclude_boxes`).
+- **v1.1:** Custom company PII rules, Headless CLI (`MuteSnip.exe capture ...` / `redact ...`), local Privacy-Safe MCP server (`stdio`), compact toolbar, native dark Settings window, and `winget`/`scoop` manifests.
 - **v1.0:** Initial offline release — multi-monitor capture, inline annotations, on-device PII Auto-Blur, and QA context footer/Markdown snippet.
-- **v1.2 (Planned):** Optional AI-assisted NDA/context redaction over OCR text via OpenAI-compatible endpoints — supporting **local/on-premise models** (Ollama, LM Studio, vLLM, corporate gateways) as well as **strictly opt-in cloud endpoints**. Cloud mode will always be **off by default** and never required for NDA-sensitive teams.
 - **v2.0 (Planned):** Cross-platform **macOS** support with native on-device OCR and distribution via Homebrew.
 
 See the full [Roadmap](docs/ROADMAP.md) for upcoming features and ideas.
@@ -89,7 +91,10 @@ See the full [Roadmap](docs/ROADMAP.md) for upcoming features and ideas.
 | `M` | Copy Markdown environment snippet |
 | `Ctrl+Z` | Undo last annotation |
 | `Ctrl+C` / `Enter` | Copy screenshot to clipboard |
+| `E` / `Ctrl+Shift+C` | Copy recognized OCR text (with `[REDACTED]` for active blur boxes) |
 | `Ctrl+S` | Save screenshot to default folder |
+| `Ctrl+Enter` | Add current capture as next Evidence / Story Mode step |
+| `Ctrl+Shift+Enter` | Finish Evidence session, export folder + `EVIDENCE.md`, and copy Markdown |
 | `Right-click` | Cancel active drawing/resize (or cancel capture before selection) |
 | `Esc` | Cancel capture |
 

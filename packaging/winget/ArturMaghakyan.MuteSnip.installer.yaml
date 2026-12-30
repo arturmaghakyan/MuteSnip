@@ -1,15 +1,15 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: ArturMaghakyan.MuteSnip
-PackageVersion: 1.2.0
+PackageVersion: 1.3.0
 InstallerType: portable
 Commands:
 - mutesnip
 Installers:
 - Architecture: x64
   InstallerType: portable
-  InstallerUrl: https://github.com/arturmaghakyan/MuteSnip/releases/download/v1.2.0/MuteSnip.exe
-  InstallerSha256: 66F6C1DF68575E361BC95352EFBAF6AB691286C678EE4D04D813F05618C47EA7
+  InstallerUrl: https://github.com/arturmaghakyan/MuteSnip/releases/download/v1.3.0/MuteSnip.exe
+  InstallerSha256: 59076CA30D3BF90E3EC7F2ED89F9FEAC33AD2E78C7D41D44299902F699E9D59A
   Commands:
   - mutesnip
 Dependencies:
