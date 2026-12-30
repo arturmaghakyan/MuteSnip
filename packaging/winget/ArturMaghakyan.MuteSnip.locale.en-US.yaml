@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: ArturMaghakyan.MuteSnip
 PackageVersion: 1.3.0
@@ -10,10 +10,9 @@ Author: Artur Maghakyan
 PackageName: MuteSnip
 PackageUrl: https://github.com/arturmaghakyan/MuteSnip
 License: GPL-3.0-only
-LicenseUrl: https://github.com/arturmaghakyan/MuteSnip/blob/main/LICENSE
+LicenseUrl: https://github.com/arturmaghakyan/MuteSnip/blob/v1.3.0/LICENSE
 Copyright: Copyright (c) 2026 Artur Maghakyan
-CopyrightUrl: https://github.com/arturmaghakyan/MuteSnip/blob/main/LICENSE
-ShortDescription: Local-first Windows screenshot, annotation, QA context, and automatic PII redaction utility.
+ShortDescription: Local-first Windows screenshot, annotation, QA context, and automatic PII redaction utility
 Description: |-
   MuteSnip is a local-first Windows screenshot, annotation, QA environment context, and automatic PII redaction utility.
   Capture regions, annotate them, attach QA environment context, and automatically detect and redact personally
@@ -30,4 +29,4 @@ Tags:
 - annotations
 ReleaseNotesUrl: https://github.com/arturmaghakyan/MuteSnip/releases/tag/v1.3.0
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
